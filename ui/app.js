@@ -1,0 +1,733 @@
+(() => {
+  "use strict";
+
+  const meta = (name) =>
+    document.querySelector('meta[name="free-apis-' + name + '"]')?.getAttribute("content") || "";
+  const TOKEN = meta("token");
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    providers: [],
+    installedIds: new Set(),
+    installedNames: new Set(),
+    query: "",
+    filter: "all",
+    expanded: new Set(),
+    loading: true,
+    refreshing: false,
+    error: "",
+    warnings: [],
+    updatedAt: "",
+    stale: false,
+    addedBusy: new Set(),
+    toastTimer: null,
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function normalizeKey(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/&/g, " and ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  function providerKeys(provider) {
+    const keys = new Set();
+    const values = [provider.id, provider.name, ...(Array.isArray(provider.aliases) ? provider.aliases : [])];
+    for (const value of values) {
+      const key = normalizeKey(value);
+      if (key) keys.add(key);
+    }
+    return keys;
+  }
+
+  function readInstalledList(list) {
+    const ids = new Set();
+    const names = new Set();
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id = normalizeKey(item.id);
+      const name = normalizeKey(item.name);
+      if (id) ids.add(id);
+      if (name) names.add(name);
+    }
+    state.installedIds = ids;
+    state.installedNames = names;
+  }
+
+  function isAdded(provider) {
+    if (!state.installedIds.size && !state.installedNames.size) return false;
+    for (const key of providerKeys(provider)) {
+      if (state.installedIds.has(key) || state.installedNames.has(key)) return true;
+    }
+    return false;
+  }
+
+  function isAvailable(provider) {
+    const status = String(provider.status || "").toLowerCase();
+    return !status || status === "operational" || status === "available" || status === "online" || status === "ok";
+  }
+
+  function matchesQuery(provider, query) {
+    if (!query) return true;
+    const parts = [
+      provider.name,
+      provider.id,
+      provider.baseUrl,
+      provider.notes,
+      ...(Array.isArray(provider.models) ? provider.models : []),
+      ...(Array.isArray(provider.aliases) ? provider.aliases : []),
+    ];
+    const haystack = parts.join(" ").toLowerCase();
+    return query
+      .split(/\s+/)
+      .filter(Boolean)
+      .every((token) => haystack.includes(token));
+  }
+
+  function filteredProviders() {
+    const query = state.query.trim().toLowerCase();
+    return state.providers.filter((provider) => {
+      if (state.filter === "nokey" && provider.requiresKey) return false;
+      if (state.filter === "available" && !isAvailable(provider)) return false;
+      if (state.filter === "added" && !isAdded(provider)) return false;
+      return matchesQuery(provider, query);
+    });
+  }
+
+  function counts() {
+    return {
+      all: state.providers.length,
+      nokey: state.providers.filter((provider) => !provider.requiresKey).length,
+      available: state.providers.filter(isAvailable).length,
+      added: state.providers.filter(isAdded).length,
+    };
+  }
+
+  function statusClass(status) {
+    const value = String(status || "").toLowerCase();
+    if (/operational|available|online|\bok\b|\bup\b/.test(value)) return "ok";
+    if (/degraded|slow|partial/.test(value)) return "warn";
+    if (/offline|down|outage|error/.test(value)) return "bad";
+    return "unknown";
+  }
+
+  /**
+   * The provider's mark: its own favicon, with a letter behind it so the
+   * row never shows a broken picture.
+   */
+  function renderIcon(provider) {
+    const box = el("span", "provider-icon");
+    const letter = el("span", "provider-icon-letter", (provider.name || "?").trim().charAt(0).toUpperCase());
+    box.appendChild(letter);
+    const src = typeof provider.iconUrl === "string" ? provider.iconUrl : "";
+    if (!src) {
+      box.classList.add("is-letter");
+      return box;
+    }
+    const img = el("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.width = 28;
+    img.height = 28;
+    img.setAttribute("aria-hidden", "true");
+    img.addEventListener("load", () => box.classList.add("has-image"));
+    // The favicon service throttles a burst of asks; one quiet retry
+    // before the letter keeps most marks on the page.
+    let retried = false;
+    img.addEventListener("error", () => {
+      if (!retried) {
+        retried = true;
+        setTimeout(() => {
+          if (img.isConnected) img.src = src;
+        }, 1200);
+        return;
+      }
+      img.remove();
+      box.classList.add("is-letter");
+    });
+    img.src = src;
+    box.appendChild(img);
+    return box;
+  }
+
+  function showToast(message) {
+    const toast = $("toast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.hidden = false;
+    // Force a frame so the transition plays when showing again.
+    void toast.offsetWidth;
+    toast.classList.add("show");
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      toast.classList.remove("show");
+      toast.hidden = true;
+    }, 3800);
+  }
+
+  async function copyText(text, okMessage) {
+    let ok = false;
+    try {
+      if (window.magpie && typeof window.magpie.copy === "function") {
+        const result = await window.magpie.copy(text);
+        if (result && typeof result === "object") ok = result.ok !== false;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        ok = document.execCommand("copy");
+        area.remove();
+      } catch {
+        ok = false;
+      }
+    }
+    showToast(ok ? okMessage || "Copied" : "Could not copy to clipboard");
+    return ok;
+  }
+
+  async function fetchProviders(refresh) {
+    const url = new URL("api/providers" + (refresh ? "?refresh=1" : ""), location.href);
+    const res = await fetch(url.href, {
+      headers: { "x-free-apis-token": TOKEN },
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      throw new Error((data && data.error) || "Request failed (" + res.status + ")");
+    }
+    return data || {};
+  }
+
+  async function postJson(path, body) {
+    const url = new URL(path, location.href);
+    const res = await fetch(url.href, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-free-apis-token": TOKEN },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      throw new Error((data && data.error) || "Request failed (" + res.status + ")");
+    }
+    return data || {};
+  }
+
+  async function readInstalled() {
+    try {
+      const bridge = window.magpie;
+      if (bridge && typeof bridge.read === "function") {
+        const list = await bridge.read("providers:list", {});
+        if (Array.isArray(list)) {
+          readInstalledList(list);
+          return true;
+        }
+      }
+    } catch {
+      // Older Magpie or standalone use: Added detection stays off.
+    }
+    return false;
+  }
+
+  async function load(options) {
+    const refresh = Boolean(options && options.refresh);
+    if (state.refreshing) return;
+    if (refresh) {
+      state.refreshing = true;
+      renderHeader();
+    } else if (!state.providers.length) {
+      state.loading = true;
+      render();
+    }
+    try {
+      const data = await fetchProviders(refresh);
+      state.providers = Array.isArray(data.providers) ? data.providers : [];
+      state.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      state.updatedAt = typeof data.updatedAt === "string" ? data.updatedAt : "";
+      state.stale = Boolean(data.stale);
+      state.error = "";
+      await readInstalled();
+      const ids = new Set(state.providers.map((provider) => provider.id));
+      for (const id of [...state.expanded]) {
+        if (!ids.has(id)) state.expanded.delete(id);
+      }
+    } catch (error) {
+      state.error = error && error.message ? error.message : String(error);
+    } finally {
+      state.loading = false;
+      state.refreshing = false;
+      render();
+    }
+  }
+
+  function renderHeader() {
+    const summary = $("summary");
+    const updated = $("updated");
+    const refresh = $("refresh");
+    const label = $("refresh-label");
+    const c = counts();
+
+    if (summary) {
+      if (state.loading && !state.providers.length) {
+        summary.textContent = "Loading free LLM API providers…";
+      } else if (state.providers.length) {
+        const parts = [c.all + (c.all === 1 ? " provider" : " providers")];
+        if (c.nokey) parts.push(c.nokey + " no key");
+        if (c.added) parts.push(c.added + " added");
+        summary.textContent = parts.join(" · ");
+      } else {
+        summary.textContent = "No providers loaded";
+      }
+    }
+
+    if (updated) {
+      if (state.updatedAt) {
+        const date = new Date(state.updatedAt);
+        const valid = !Number.isNaN(date.getTime());
+        updated.textContent = valid
+          ? "Updated " + date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : "";
+        updated.title = valid ? "Last fetched " + date.toLocaleString() : state.updatedAt;
+        updated.hidden = !updated.textContent;
+      } else {
+        updated.hidden = true;
+      }
+    }
+
+    if (refresh) refresh.disabled = state.loading || state.refreshing;
+    if (refresh) refresh.classList.toggle("spinning", state.refreshing);
+    if (label) label.textContent = state.refreshing ? "Refreshing…" : "Refresh";
+  }
+
+  function renderWarning() {
+    const box = $("warning");
+    if (!box) return;
+    const lines = [];
+    if (state.providers.length > 0) {
+      if (state.error) lines.push("Refresh failed: " + state.error);
+      for (const warning of state.warnings) lines.push(warning);
+    }
+    if (!lines.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.hidden = false;
+    box.replaceChildren(
+      ...lines.map((line) => {
+        const row = document.createElement("div");
+        row.className = "warning-line";
+        row.textContent = line;
+        return row;
+      }),
+    );
+  }
+
+  function renderFilters() {
+    const c = counts();
+    for (const button of document.querySelectorAll("#filters .pill")) {
+      const filter = button.dataset.filter || "all";
+      button.setAttribute("aria-pressed", String(state.filter === filter));
+      const badge = button.querySelector(".pill-count");
+      if (badge) badge.textContent = String(c[filter] ?? 0);
+    }
+  }
+
+  function renderSkeleton() {
+    const wrap = el("div", "skeleton-list");
+    for (let i = 0; i < 4; i++) {
+      const card = el("div", "card skeleton-card");
+      card.appendChild(el("div", "skeleton-line w-40"));
+      card.appendChild(el("div", "skeleton-line w-90"));
+      card.appendChild(el("div", "skeleton-line w-65"));
+      card.appendChild(el("div", "skeleton-line w-50"));
+      wrap.appendChild(card);
+    }
+    return wrap;
+  }
+
+  function renderErrorState() {
+    const box = el("div", "state-card");
+    box.appendChild(el("h2", "state-title", "Couldn't load free APIs"));
+    box.appendChild(
+      el(
+        "p",
+        "state-text",
+        "Both provider lists could not be reached. Check your internet connection and try again.",
+      ),
+    );
+    if (state.error && state.error !== "no-sources") {
+      box.appendChild(el("p", "state-detail", state.error));
+    }
+    for (const warning of state.warnings) {
+      box.appendChild(el("p", "state-detail", warning));
+    }
+    const retry = el("button", "btn btn-primary", "Try again");
+    retry.type = "button";
+    retry.addEventListener("click", () => load({ refresh: true }));
+    box.appendChild(retry);
+    return box;
+  }
+
+  function renderEmptyState() {
+    const box = el("div", "state-card");
+    box.appendChild(el("h2", "state-title", "No providers match"));
+    const query = state.query.trim();
+    const suffix = {
+      all: "",
+      nokey: " with no key required",
+      available: " that are available",
+      added: " already added to Magpie",
+    }[state.filter] || "";
+    box.appendChild(
+      el("p", "state-text", query ? "Nothing matches “" + query + "”" + suffix + "." : "No providers" + suffix + "."),
+    );
+    const clear = el("button", "btn btn-secondary", "Clear search and filters");
+    clear.type = "button";
+    clear.addEventListener("click", () => {
+      state.query = "";
+      state.filter = "all";
+      const input = $("search");
+      if (input) input.value = "";
+      render();
+    });
+    box.appendChild(clear);
+    return box;
+  }
+
+  async function openKeyPage(provider, button) {
+    if (!provider.keysUrl) return;
+    button.disabled = true;
+    try {
+      const result = await postJson("api/open", { url: provider.keysUrl });
+      if (result && result.ok) {
+        showToast("Opened the key page in your browser");
+      } else {
+        await copyText(provider.keysUrl, "Couldn't open the browser — key page link copied");
+      }
+    } catch {
+      await copyText(provider.keysUrl, "Couldn't open the browser — key page link copied");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function addToMagpie(provider, button) {
+    if (!provider.importable || state.addedBusy.has(provider.id)) return;
+    state.addedBusy.add(provider.id);
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "Opening…";
+    try {
+      const result = await postJson("api/import", { providerId: provider.id });
+      if (result && result.ok) {
+        showToast(
+          provider.requiresKey
+            ? "Magpie's import dialog should now be open — paste your API key and press Add"
+            : "Magpie's import dialog should now be open — press Add (no key needed)",
+        );
+      } else if (result && result.link) {
+        await copyText(result.link, "Couldn't open Magpie automatically — import link copied");
+      } else {
+        showToast("Could not open Magpie's import dialog");
+      }
+    } catch (error) {
+      showToast(error && error.message ? error.message : "Could not start the import");
+    } finally {
+      state.addedBusy.delete(provider.id);
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  function renderCard(provider) {
+    const card = el("article", "card");
+    card.dataset.id = provider.id;
+
+    const head = el("div", "card-head");
+    const titleRow = el("div", "card-title-row");
+    titleRow.appendChild(renderIcon(provider));
+    const title = el("h2", "card-title", provider.name);
+    titleRow.appendChild(title);
+
+    if (provider.status) {
+      const status = el("span", "status");
+      const dot = el("span", "status-dot status-" + statusClass(provider.status));
+      dot.title = provider.status;
+      dot.setAttribute("aria-hidden", "true");
+      status.appendChild(dot);
+      status.appendChild(el("span", "status-text", provider.status));
+      titleRow.appendChild(status);
+    }
+
+    if (!provider.requiresKey) {
+      const badge = el("span", "badge badge-nokey", "No Key");
+      badge.title = "No API key needed";
+      titleRow.appendChild(badge);
+    }
+    if (isAdded(provider)) {
+      const badge = el("span", "badge badge-added", "Added");
+      badge.title = "Already in Magpie";
+      titleRow.appendChild(badge);
+    }
+    head.appendChild(titleRow);
+
+    const sources = el("div", "source-tags");
+    for (const source of Array.isArray(provider.sources) ? provider.sources : []) {
+      const tag = el("span", "source-tag", source === "mnfst" ? "mnfst" : "freellm");
+      tag.title = source === "mnfst" ? "awesome-free-llm-apis (mnfst)" : "awesome-freellm-apis";
+      sources.appendChild(tag);
+    }
+    head.appendChild(sources);
+    card.appendChild(head);
+
+    if (provider.notes) {
+      const notes = el("p", "notes", provider.notes);
+      notes.title = provider.notes;
+      card.appendChild(notes);
+    }
+
+    if (provider.rateLimits) {
+      const limits = el("p", "limits");
+      limits.appendChild(el("span", "limits-label", "Limits: "));
+      limits.appendChild(document.createTextNode(provider.rateLimits));
+      limits.title = provider.rateLimits;
+      card.appendChild(limits);
+    }
+
+    const baseRow = el("div", "field-row");
+    baseRow.appendChild(el("span", "field-label", "Base URL"));
+    if (provider.baseUrl) {
+      const code = el("code", "url", provider.baseUrl);
+      code.title = provider.baseUrl;
+      baseRow.appendChild(code);
+      const copy = el("button", "btn btn-ghost btn-small", "Copy");
+      copy.type = "button";
+      copy.title = "Copy base URL";
+      copy.addEventListener("click", () => copyText(provider.baseUrl, "Base URL copied"));
+      baseRow.appendChild(copy);
+    } else {
+      baseRow.appendChild(el("span", "muted", "No public API endpoint listed"));
+    }
+    card.appendChild(baseRow);
+
+    const modelsWrap = el("div", "models");
+    const modelsHead = el("div", "models-head");
+    const listed = Array.isArray(provider.models) ? provider.models : [];
+    const total = Math.max(Number(provider.freeModelsCount) || 0, listed.length);
+    const countLabel = listed.length
+      ? "Models (" + listed.length + (total > listed.length ? " of " + total : "") + ")"
+      : "Models";
+    modelsHead.appendChild(el("span", "field-label", countLabel));
+    modelsWrap.appendChild(modelsHead);
+
+    if (!listed.length) {
+      modelsWrap.appendChild(
+        el(
+          "span",
+          "muted",
+          total > 0 ? total + " free models listed by source, model ids unavailable" : "No free models listed",
+        ),
+      );
+    } else {
+      const expanded = state.expanded.has(provider.id);
+      const visible = expanded ? listed : listed.slice(0, 4);
+      const chips = el("div", "model-chips");
+      const details = new Map(
+        (Array.isArray(provider.modelDetails) ? provider.modelDetails : []).map((detail) => [detail.id, detail]),
+      );
+      for (const modelId of visible) {
+        const detail = details.get(modelId);
+        const parts = [];
+        if (detail && detail.context) parts.push("context " + detail.context);
+        if (detail && detail.maxOutput) parts.push("max output " + detail.maxOutput);
+        if (detail && detail.modality) parts.push(detail.modality);
+        if (detail && detail.rateLimit) parts.push(detail.rateLimit);
+        const chip = el("button", "model-chip", modelId);
+        chip.type = "button";
+        chip.title = parts.length
+          ? modelId + " — " + parts.join(" · ") + " (click to copy)"
+          : modelId + " (click to copy)";
+        chip.addEventListener("click", () => copyText(modelId, "Model id copied"));
+        chips.appendChild(chip);
+      }
+      modelsWrap.appendChild(chips);
+
+      if (listed.length > 4) {
+        const toggle = el(
+          "button",
+          "btn btn-ghost btn-small models-toggle",
+          expanded ? "Show less" : "Show all " + listed.length + " models",
+        );
+        toggle.type = "button";
+        toggle.addEventListener("click", () => {
+          if (state.expanded.has(provider.id)) state.expanded.delete(provider.id);
+          else state.expanded.add(provider.id);
+          renderContent();
+        });
+        modelsWrap.appendChild(toggle);
+      }
+    }
+    card.appendChild(modelsWrap);
+
+    const actions = el("div", "card-actions");
+    const getKey = el("button", "btn btn-secondary", "Get Key");
+    getKey.type = "button";
+    if (!provider.keysUrl) {
+      getKey.disabled = true;
+      getKey.title = "No API key page listed";
+    } else {
+      getKey.title = "Open " + provider.keysUrl + " in your browser";
+      getKey.addEventListener("click", () => openKeyPage(provider, getKey));
+    }
+    actions.appendChild(getKey);
+
+    const add = el("button", "btn btn-primary", "Add to Magpie");
+    add.type = "button";
+    if (!provider.importable) {
+      add.disabled = true;
+      add.title = provider.importBlockedReason || "This provider cannot be imported";
+    } else {
+      add.title = "Open Magpie's import dialog with this provider prefilled";
+      add.addEventListener("click", () => addToMagpie(provider, add));
+    }
+    actions.appendChild(add);
+
+    if (!provider.importable && provider.importBlockedReason) {
+      actions.appendChild(el("span", "blocked-hint", provider.importBlockedReason));
+    }
+    card.appendChild(actions);
+    return card;
+  }
+
+  function renderContent() {
+    const content = $("content");
+    if (!content) return;
+    content.replaceChildren();
+
+    if (state.loading && !state.providers.length) {
+      content.appendChild(renderSkeleton());
+      return;
+    }
+    if (!state.providers.length) {
+      content.appendChild(renderErrorState());
+      return;
+    }
+
+    const list = filteredProviders();
+    if (!list.length) {
+      content.appendChild(renderEmptyState());
+      return;
+    }
+
+    const listEl = el("div", "list");
+    for (const provider of list) listEl.appendChild(renderCard(provider));
+    content.appendChild(listEl);
+  }
+
+  function render() {
+    renderHeader();
+    renderWarning();
+    renderFilters();
+    renderContent();
+  }
+
+  function init() {
+    const root = document.documentElement;
+    root.dataset.theme = meta("theme") === "dark" ? "dark" : "light";
+    try {
+      const tokens = JSON.parse(meta("tokens") || "{}");
+      for (const [key, value] of Object.entries(tokens)) {
+        if (typeof value === "string" && value.trim()) root.style.setProperty("--magpie-" + key, value);
+      }
+    } catch {
+      // Fallback CSS colours remain in place.
+    }
+
+    const search = $("search");
+    if (search) {
+      search.addEventListener("input", () => {
+        state.query = search.value || "";
+        renderContent();
+      });
+    }
+    for (const button of document.querySelectorAll("#filters .pill")) {
+      button.addEventListener("click", () => {
+        state.filter = button.dataset.filter || "all";
+        render();
+      });
+    }
+    const refresh = $("refresh");
+    if (refresh) refresh.addEventListener("click", () => load({ refresh: true }));
+
+    if (window.magpie && typeof window.magpie.onTheme === "function") {
+      window.magpie.onTheme((theme) => {
+        if (theme && typeof theme.dark === "boolean") {
+          root.dataset.theme = theme.dark ? "dark" : "light";
+        }
+      });
+    }
+    if (window.magpie && typeof window.magpie.onVisibility === "function") {
+      window.magpie.onVisibility((visible) => {
+        if (visible && state.providers.length) {
+          readInstalled().then(() => render());
+        }
+      });
+    }
+
+    const bridge = window.magpie;
+    const ready = bridge && bridge.ready ? Promise.resolve(bridge.ready).catch(() => null) : Promise.resolve(null);
+    let settled = false;
+    const start = () => {
+      if (settled) return;
+      settled = true;
+      load({ refresh: false });
+    };
+    const timer = setTimeout(start, 800);
+    ready.then(() => {
+      clearTimeout(timer);
+      start();
+    });
+    render();
+  }
+
+  init();
+})();

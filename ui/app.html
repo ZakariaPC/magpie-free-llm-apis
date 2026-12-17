@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="__FREE_APIS_LANG__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="free-apis-token" content="__FREE_APIS_TOKEN__">
+  <meta name="free-apis-theme" content="__FREE_APIS_THEME__">
+  <meta name="free-apis-lang" content="__FREE_APIS_LANG__">
+  <meta name="free-apis-tokens" content="__FREE_APIS_TOKENS__">
+  <title>__FREE_APIS_TITLE__</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <div class="title-wrap">
+        <h1>Free APIs</h1>
+        <p class="sub" id="summary">Loading free LLM API providers…</p>
+      </div>
+      <div class="top-actions">
+        <span class="updated" id="updated" hidden></span>
+        <button class="btn btn-secondary" id="refresh" type="button" title="Fetch the latest provider lists">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4"></path>
+            <path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"></path>
+          </svg>
+          <span id="refresh-label">Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="warning" id="warning" role="status" hidden></div>
+
+    <div class="toolbar">
+      <label class="search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="M20 20l-3.5-3.5"></path>
+        </svg>
+        <input id="search" type="search" placeholder="Search providers or models…" autocomplete="off" spellcheck="false" aria-label="Search providers or models">
+      </label>
+      <div class="pills" id="filters" role="group" aria-label="Filter providers">
+        <button class="pill" type="button" data-filter="all" aria-pressed="true">All <span class="pill-count" data-count="all"></span></button>
+        <button class="pill" type="button" data-filter="nokey" aria-pressed="false">No Key Needed <span class="pill-count" data-count="nokey"></span></button>
+        <button class="pill" type="button" data-filter="available" aria-pressed="false">Available <span class="pill-count" data-count="available"></span></button>
+        <button class="pill" type="button" data-filter="added" aria-pressed="false">Added <span class="pill-count" data-count="added"></span></button>
+      </div>
+    </div>
+
+    <main id="content" class="content" aria-live="polite"></main>
+
+    <footer class="foot">
+      <span>Sources: <span class="source-name">awesome-free-llm-apis</span> + <span class="source-name">awesome-freellm-apis</span></span>
+      <span class="dot-sep">·</span>
+      <span>Cached for 1 hour</span>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="bridge.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

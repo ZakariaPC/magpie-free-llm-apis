@@ -1,0 +1,453 @@
+import type {
+  MnfstData,
+  MnfstProviderRaw,
+  MnfstReadme,
+  ModelDetail,
+  OpenFreellmBestModelsEntry,
+  OpenFreellmDirectoryEntry,
+  OpenFreellmQuickRefEntry,
+  OpenFreellmReadme,
+  OpenFreellmStatus,
+  Provider,
+  SourceName,
+} from "./types.ts";
+import {
+  cleanText,
+  errorMessage,
+  nameKeys,
+  normalizeBaseUrl,
+  normalizeName,
+  normalizeWebUrl,
+  originOf,
+  slugify,
+  uniqueStrings,
+} from "./util.ts";
+
+export const SOURCE_URLS = {
+  mnfst: "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/data.json",
+  mnfstReadme: "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
+  openStatus: "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/status.json",
+  openReadme: "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
+} as const;
+
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+export async function fetchText(
+  url: string,
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+): Promise<string> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json, text/markdown, text/plain, */*",
+        "User-Agent": "magpie-free-llm-apis",
+      },
+    });
+    if (!res.ok) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // ignore
+      }
+      const status = `${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
+      throw new Error(`HTTP ${status}`);
+    }
+    return await res.text();
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name;
+    if (name === "AbortError" || name === "TimeoutError") {
+      throw new Error(`timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function cleanRateLimit(value: unknown): string {
+  const text = cleanText(value);
+  if (!text || /^[-—–]+$/.test(text) || /^n\/a$/i.test(text)) return "";
+  return text;
+}
+
+export function parseMnfstData(raw: string | unknown): MnfstData {
+  let data: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`mnfst data.json is not valid JSON: ${errorMessage(error)}`);
+    }
+  }
+  if (!data || typeof data !== "object" || !Array.isArray((data as { providers?: unknown }).providers)) {
+    throw new Error("mnfst data.json has no providers array");
+  }
+  const obj = data as { lastUpdated?: unknown; providers: unknown[] };
+  return {
+    lastUpdated: cleanText(obj.lastUpdated),
+    providers: obj.providers.filter((item): item is MnfstProviderRaw => Boolean(item) && typeof item === "object"),
+  };
+}
+
+export function normalizeMnfst(data: MnfstData, readme?: MnfstReadme | null): Provider[] {
+  const out: Provider[] = [];
+  for (const raw of data.providers) {
+    const name = cleanText(raw.name);
+    if (!name) continue;
+    const modelsRaw = Array.isArray(raw.models) ? raw.models : [];
+    const models: string[] = [];
+    const modelDetails: ModelDetail[] = [];
+    for (const item of modelsRaw) {
+      if (!item || typeof item !== "object") continue;
+      const model = item as Record<string, unknown>;
+      const rawId = cleanText(model.id);
+      const rawName = cleanText(model.name);
+      // mnfst adds a "+ N more models" placeholder row when it truncates a
+      // long model list; it is not a model id.
+      if (!rawId && /^\+\s*\d+\s+more\b/i.test(rawName)) continue;
+      const id = rawId || rawName;
+      if (!id || models.includes(id)) continue;
+      models.push(id);
+      const detail: ModelDetail = { id };
+      const modelName = rawName;
+      const context = cleanText(model.context);
+      const maxOutput = cleanText(model.maxOutput);
+      const modality = cleanText(model.modality);
+      const rateLimit = cleanRateLimit(model.rateLimit);
+      if (modelName && modelName !== id) detail.name = modelName;
+      if (context) detail.context = context;
+      if (maxOutput) detail.maxOutput = maxOutput;
+      if (modality) detail.modality = modality;
+      if (rateLimit) detail.rateLimit = rateLimit;
+      modelDetails.push(detail);
+    }
+    const baseUrl = normalizeBaseUrl(raw.baseUrl);
+    const keysUrl = normalizeWebUrl(raw.url);
+    const rateLimits = uniqueStrings(modelDetails.map((detail) => detail.rateLimit || "")).join("; ");
+    out.push(
+      makeProvider({
+        name,
+        baseUrl,
+        keysUrl,
+        models,
+        modelDetails,
+        rateLimits,
+        notes: cleanText(raw.description),
+        sources: ["mnfst"],
+        aliases: nameKeys(name),
+        country: cleanText(raw.country),
+        openAiBaseUrl: readme?.openAiBaseUrls?.[normalizeName(name)] || "",
+      }),
+    );
+  }
+  return out;
+}
+
+/**
+ * Reads the OpenAI-compatible base URLs out of mnfst's README.
+ *
+ * The README lists a provider's native endpoint and, for the vendors that
+ * have one, its OpenAI-compatible endpoint under its own heading. The
+ * compatible one is the one an agent should talk to.
+ */
+export function parseMnfstReadme(markdown: string): MnfstReadme {
+  const openAiBaseUrls: Record<string, string> = {};
+  const lines = markdown.split(/\r?\n/);
+  let current = "";
+
+  for (const line of lines) {
+    const heading = /^###\s+\[([^\]]+)\]/.exec(line);
+    if (heading) {
+      current = normalizeName(heading[1]);
+      continue;
+    }
+    const compatible = /^OpenAI-compatible base URL:\s*`([^`]+)`/i.exec(line);
+    if (compatible && current) {
+      const url = normalizeBaseUrl(compatible[1]);
+      if (url && !openAiBaseUrls[current]) openAiBaseUrls[current] = url;
+    }
+  }
+
+  return { openAiBaseUrls };
+}
+
+export function parseOpenFreellmStatus(raw: string | unknown): OpenFreellmStatus {
+  let data: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`open-free-llm-api status.json is not valid JSON: ${errorMessage(error)}`);
+    }
+  }
+  if (!data || typeof data !== "object" || !Array.isArray((data as { providers?: unknown }).providers)) {
+    throw new Error("open-free-llm-api status.json has no providers array");
+  }
+  const obj = data as { catalog_updated_at?: unknown; generated_at?: unknown; providers: unknown[] };
+  return {
+    catalog_updated_at: cleanText(obj.catalog_updated_at),
+    generated_at: cleanText(obj.generated_at),
+    providers: obj.providers.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object"),
+  };
+}
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) return null;
+  return trimmed
+    .slice(1, -1)
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isSeparatorRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s+/g, "")));
+}
+
+function extractSection(markdown: string, begin: string, end: string, fallbackHeading: string): string {
+  const start = markdown.indexOf(begin);
+  if (start >= 0) {
+    const stop = markdown.indexOf(end, start + begin.length);
+    if (stop > start) return markdown.slice(start + begin.length, stop);
+  }
+  const heading = markdown.indexOf(fallbackHeading);
+  if (heading < 0) return "";
+  const rest = markdown.slice(heading + fallbackHeading.length);
+  const next = rest.search(/\n##\s/);
+  return next >= 0 ? rest.slice(0, next) : rest;
+}
+
+function extractHref(cell: string): string {
+  const href = /href="([^"]+)"/i.exec(cell) || /href='([^']+)'/i.exec(cell);
+  if (href) return href[1];
+  const bare = /\((https?:\/\/[^)\s]+)\)/i.exec(cell);
+  if (bare) return bare[1];
+  return cell;
+}
+
+export function parseOpenFreellmReadme(markdown: string): OpenFreellmReadme {
+  const quickRef: Record<string, OpenFreellmQuickRefEntry> = {};
+  const bestModels: Record<string, OpenFreellmBestModelsEntry> = {};
+  const directory: Record<string, OpenFreellmDirectoryEntry> = {};
+
+  const quickSection = extractSection(
+    markdown,
+    "<!-- BEGIN_QUICK_REF -->",
+    "<!-- END_QUICK_REF -->",
+    "## Quick Reference",
+  );
+  for (const line of quickSection.split(/\r?\n/)) {
+    const cells = splitTableRow(line);
+    if (!cells || cells.length < 4 || isSeparatorRow(cells)) continue;
+    if (/^provider$/i.test(cells[0])) continue;
+    const name = cells[0].trim();
+    if (!name) continue;
+    const baseUrl = normalizeBaseUrl(cells[1].replace(/`/g, ""));
+    const keysUrl = normalizeWebUrl(extractHref(cells[2]).replace(/`/g, ""));
+    const creditCard = cells[3].trim() === "-" ? "" : cells[3].trim();
+    quickRef[normalizeName(name)] = { name, baseUrl, keysUrl, creditCard };
+  }
+
+  const bestSection = extractSection(
+    markdown,
+    "<!-- BEGIN_BEST_MODELS -->",
+    "<!-- END_BEST_MODELS -->",
+    "## Best Free Models by Provider",
+  );
+  let lastProvider = "";
+  for (const line of bestSection.split(/\r?\n/)) {
+    const cells = splitTableRow(line);
+    if (!cells || cells.length < 5 || isSeparatorRow(cells)) continue;
+    if (/^provider$/i.test(cells[0])) continue;
+    const providerCell = cells[0].trim();
+    if (providerCell) lastProvider = providerCell;
+    const providerName = providerCell || lastProvider;
+    if (!providerName) continue;
+    const key = normalizeName(providerName);
+    const entry =
+      bestModels[key] ??
+      (bestModels[key] = { name: providerName, models: [], rateLimits: [], maxContext: "" });
+    const modelId = cells[2].replace(/`/g, "").trim();
+    if (modelId && modelId !== "-" && !entry.models.includes(modelId)) entry.models.push(modelId);
+    const rateLimit = cleanRateLimit(cells[4]);
+    if (rateLimit && !entry.rateLimits.includes(rateLimit)) {
+      entry.rateLimits.push(rateLimit);
+    }
+    const maxContext = cells[3].trim();
+    if (maxContext && maxContext !== "-" && !entry.maxContext) entry.maxContext = maxContext;
+  }
+
+  const directorySections = [
+    ["<!-- BEGIN_PERMANENT_FREE -->", "<!-- END_PERMANENT_FREE -->"],
+    ["<!-- BEGIN_RENEWABLE -->", "<!-- END_RENEWABLE -->"],
+  ];
+  for (const [begin, end] of directorySections) {
+    const section = extractSection(markdown, begin, end, "");
+    for (const line of section.split(/\r?\n/)) {
+      const cells = splitTableRow(line);
+      if (!cells || cells.length < 5 || isSeparatorRow(cells)) continue;
+      if (/^provider$/i.test(cells[0])) continue;
+      const name = cells[0].trim();
+      if (!name) continue;
+      directory[normalizeName(name)] = {
+        name,
+        freeModels: cells[1].trim(),
+        creditCard: cells[2].trim(),
+        maxContext: cells[3].trim(),
+        modalities: cells[4].trim(),
+      };
+    }
+  }
+
+  return { quickRef, bestModels, directory };
+}
+
+function pickCreditCard(quickCard: string | undefined, directoryCard: string | undefined): string {
+  if (quickCard && quickCard !== "-") return quickCard;
+  if (directoryCard && directoryCard !== "-" && !/credit model/i.test(directoryCard)) {
+    // Keep only card/registration style values, not credit promotions.
+    if (/^(no|yes|registration|phone|email|card|required)/i.test(directoryCard)) return directoryCard;
+  }
+  return "";
+}
+
+function parseCount(raw: string | undefined): number | null {
+  const value = Number(String(raw ?? "").replace(/[^0-9]/g, ""));
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: OpenFreellmReadme | null): Provider[] {
+  const out: Provider[] = [];
+  const seen = new Set<string>();
+  const push = (provider: Provider) => {
+    out.push(provider);
+    seen.add(normalizeName(provider.name));
+  };
+
+  if (status) {
+    for (const raw of status.providers) {
+      const name = cleanText(raw.provider);
+      if (!name) continue;
+      const key = normalizeName(name);
+      if (seen.has(key)) continue;
+      const qr = readme?.quickRef[key];
+      const bm = readme?.bestModels[key];
+      const dir = readme?.directory[key];
+      const baseUrl = normalizeBaseUrl(raw.base_url) || qr?.baseUrl || "";
+      const keysUrl = normalizeWebUrl(raw.api_key_url) || qr?.keysUrl || "";
+      const models = uniqueStrings(bm?.models || []);
+      const rateLimits = uniqueStrings(bm?.rateLimits || []).join("; ");
+      const protocols = Array.isArray(raw.verified_protocols)
+        ? uniqueStrings(raw.verified_protocols.map((item) => cleanText(item)))
+        : [];
+      const maxContextRaw = Number(raw.max_context);
+      const freeCountRaw = Number(raw.free_models_count);
+      push(
+        makeProvider({
+          name,
+          baseUrl,
+          keysUrl,
+          models,
+          rateLimits,
+          notes: cleanText(raw.tagline),
+          status: cleanText(raw.status),
+          sources: ["open-free-llm-api"],
+          aliases: [...nameKeys(name), normalizeName(cleanText(raw.slug))],
+          freeModelsCount: Number.isFinite(freeCountRaw) && freeCountRaw >= 0 ? freeCountRaw : null,
+          maxContext: Number.isFinite(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : null,
+          protocols,
+          creditCard: pickCreditCard(qr?.creditCard, dir?.creditCard),
+        }),
+      );
+    }
+  }
+
+  if (readme) {
+    const keys = new Set<string>([
+      ...Object.keys(readme.quickRef),
+      ...Object.keys(readme.bestModels),
+      ...Object.keys(readme.directory),
+    ]);
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      const qr = readme.quickRef[key];
+      const bm = readme.bestModels[key];
+      const dir = readme.directory[key];
+      const name = qr?.name || bm?.name || dir?.name;
+      if (!name) continue;
+      const baseUrl = qr?.baseUrl || "";
+      const keysUrl = qr?.keysUrl || "";
+      const models = uniqueStrings(bm?.models || []);
+      const rateLimits = uniqueStrings(bm?.rateLimits || []).join("; ");
+      push(
+        makeProvider({
+          name,
+          baseUrl,
+          keysUrl,
+          models,
+          rateLimits,
+          notes: "",
+          status: "",
+          sources: ["open-free-llm-api"],
+          aliases: nameKeys(name),
+          freeModelsCount: parseCount(dir?.freeModels),
+          maxContext: null,
+          protocols: [],
+          creditCard: pickCreditCard(qr?.creditCard, dir?.creditCard),
+        }),
+      );
+    }
+  }
+
+  return out;
+}
+
+function makeProvider(input: {
+  name: string;
+  baseUrl: string;
+  keysUrl: string;
+  websiteUrl?: string;
+  models: string[];
+  modelDetails?: ModelDetail[];
+  rateLimits?: string;
+  notes?: string;
+  status?: string;
+  sources: SourceName[];
+  aliases: string[];
+  freeModelsCount?: number | null;
+  maxContext?: number | null;
+  protocols?: string[];
+  creditCard?: string;
+  country?: string;
+  openAiBaseUrl?: string;
+}): Provider {
+  return {
+    id: slugify(input.name),
+    name: input.name,
+    baseUrl: input.baseUrl,
+    keysUrl: input.keysUrl,
+    websiteUrl: input.websiteUrl || originOf(input.baseUrl) || originOf(input.keysUrl),
+    models: uniqueStrings(input.models),
+    requiresKey: true,
+    rateLimits: input.rateLimits || "",
+    notes: input.notes || "",
+    status: input.status || "",
+    sources: input.sources,
+    aliases: uniqueStrings(input.aliases),
+    modelDetails: input.modelDetails?.length ? input.modelDetails : uniqueStrings(input.models).map((id) => ({ id })),
+    freeModelsCount: input.freeModelsCount ?? null,
+    maxContext: input.maxContext ?? null,
+    protocols: uniqueStrings(input.protocols || []),
+    creditCard: input.creditCard || "",
+    importable: false,
+    importBlockedReason: "",
+    country: input.country || "",
+    openAiBaseUrl: input.openAiBaseUrl || "",
+    iconUrl: "",
+  };
+}

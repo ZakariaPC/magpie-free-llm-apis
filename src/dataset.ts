@@ -1,0 +1,224 @@
+import type { OpenFreellmReadme, OpenFreellmStatus, Provider, Snapshot, SourceState } from "./types.ts";
+import {
+  DEFAULT_TIMEOUT_MS,
+  SOURCE_URLS,
+  fetchText,
+  normalizeMnfst,
+  normalizeOpenFreellm,
+  parseMnfstData,
+  parseMnfstReadme,
+  parseOpenFreellmReadme,
+  parseOpenFreellmStatus,
+} from "./sources.ts";
+import { mergeProviders } from "./merge.ts";
+import { applyFilters } from "./filters.ts";
+import { errorMessage } from "./util.ts";
+
+export const DEFAULT_TTL_MS = 60 * 60 * 1000;
+
+export interface SourceUrls {
+  mnfst: string;
+  mnfstReadme: string;
+  openStatus: string;
+  openReadme: string;
+}
+
+export interface DatasetStoreOptions {
+  fetchImpl?: typeof fetch;
+  ttlMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
+  urls?: Partial<SourceUrls>;
+}
+
+export class DatasetStore {
+  private readonly fetchImpl?: typeof fetch;
+  private readonly ttlMs: number;
+  private readonly timeoutMs: number;
+  private readonly now: () => number;
+  private readonly urls: SourceUrls;
+  private cache: Snapshot | null = null;
+  private inflight: Promise<Snapshot> | null = null;
+
+  constructor(options: DatasetStoreOptions = {}) {
+    this.fetchImpl = options.fetchImpl;
+    this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.now = options.now ?? Date.now;
+    this.urls = {
+      mnfst: options.urls?.mnfst ?? SOURCE_URLS.mnfst,
+      mnfstReadme: options.urls?.mnfstReadme ?? SOURCE_URLS.mnfstReadme,
+      openStatus: options.urls?.openStatus ?? SOURCE_URLS.openStatus,
+      openReadme: options.urls?.openReadme ?? SOURCE_URLS.openReadme,
+    };
+  }
+
+  get ttl(): number {
+    return this.ttlMs;
+  }
+
+  peek(): Snapshot | null {
+    return this.cache ? { ...this.cache, fromCache: true } : null;
+  }
+
+  async get(options: { refresh?: boolean } = {}): Promise<Snapshot> {
+    const now = this.now();
+    if (this.cache && !options.refresh && now - this.cache.fetchedAt < this.ttlMs) {
+      return { ...this.cache, stale: false, fromCache: true };
+    }
+    if (this.inflight) {
+      return this.inflight;
+    }
+    const pending = this.refresh().finally(() => {
+      if (this.inflight === pending) this.inflight = null;
+    });
+    this.inflight = pending;
+    return pending;
+  }
+
+  async refresh(): Promise<Snapshot> {
+    const urls = this.urls;
+    const fetchOptions = { timeoutMs: this.timeoutMs, fetchImpl: this.fetchImpl };
+
+    // Both repositories are fetched in parallel. Each needs its public
+    // files: mnfst's data.json plus its README (which lists the
+    // OpenAI-compatible base URLs), and open-free-llm-api's status.json
+    // plus its README.
+    const [mnfstResult, mnfstReadmeResult, openStatusResult, openReadmeResult] = await Promise.allSettled([
+      fetchText(urls.mnfst, fetchOptions),
+      fetchText(urls.mnfstReadme, fetchOptions),
+      fetchText(urls.openStatus, fetchOptions),
+      fetchText(urls.openReadme, fetchOptions),
+    ]);
+
+    const warnings: string[] = [];
+
+    let mnfstReadme = null;
+    if (mnfstReadmeResult.status === "fulfilled") {
+      try {
+        mnfstReadme = parseMnfstReadme(mnfstReadmeResult.value);
+      } catch {
+        // The README only adds the compatible base URLs; without it the
+        // native ones are used.
+      }
+    }
+
+    let mnfstProviders: Provider[] = [];
+    let mnfstState: SourceState = { ok: false, url: urls.mnfst, count: 0 };
+    if (mnfstResult.status === "fulfilled") {
+      try {
+        const parsed = parseMnfstData(mnfstResult.value);
+        mnfstProviders = normalizeMnfst(parsed, mnfstReadme);
+        mnfstState = {
+          ok: true,
+          url: urls.mnfst,
+          count: mnfstProviders.length,
+          ...(parsed.lastUpdated ? { updatedAt: parsed.lastUpdated } : {}),
+        };
+      } catch (error) {
+        mnfstState = { ok: false, url: urls.mnfst, count: 0, error: errorMessage(error) };
+      }
+    } else {
+      mnfstState = { ok: false, url: urls.mnfst, count: 0, error: errorMessage(mnfstResult.reason) };
+    }
+    if (!mnfstState.ok) {
+      warnings.push(`awesome-free-llm-apis (mnfst) could not be loaded: ${mnfstState.error}`);
+    }
+
+    let openStatus: OpenFreellmStatus | null = null;
+    let openReadme: OpenFreellmReadme | null = null;
+    let openStatusError = "";
+    let openReadmeError = "";
+
+    if (openStatusResult.status === "fulfilled") {
+      try {
+        openStatus = parseOpenFreellmStatus(openStatusResult.value);
+      } catch (error) {
+        openStatusError = errorMessage(error);
+      }
+    } else {
+      openStatusError = errorMessage(openStatusResult.reason);
+    }
+
+    if (openReadmeResult.status === "fulfilled") {
+      try {
+        openReadme = parseOpenFreellmReadme(openReadmeResult.value);
+      } catch (error) {
+        openReadmeError = errorMessage(error);
+      }
+    } else {
+      openReadmeError = errorMessage(openReadmeResult.reason);
+    }
+
+    const openProviders = openStatus || openReadme ? normalizeOpenFreellm(openStatus, openReadme) : [];
+    const openOk = Boolean(openStatus || openReadme);
+    const openUpdatedAt = openStatus?.catalog_updated_at || openStatus?.generated_at || "";
+    let openError = "";
+    if (!openOk) {
+      const parts = [
+        openStatusError ? `status.json: ${openStatusError}` : "",
+        openReadmeError ? `README.md: ${openReadmeError}` : "",
+      ].filter(Boolean);
+      openError = parts.join("; ") || "unavailable";
+      warnings.push(`awesome-freellm-apis could not be loaded: ${openError}`);
+    } else {
+      if (openStatusError) {
+        warnings.push(
+          `awesome-freellm-apis status.json could not be loaded: ${openStatusError} (using README.md only)`,
+        );
+      }
+      if (openReadmeError) {
+        warnings.push(
+          `awesome-freellm-apis README.md could not be loaded: ${openReadmeError} (model lists may be incomplete)`,
+        );
+      }
+    }
+
+    const openState: SourceState = {
+      ok: openOk,
+      url: urls.openStatus,
+      count: openProviders.length,
+      ...(openUpdatedAt ? { updatedAt: openUpdatedAt } : {}),
+      ...(openOk ? {} : { error: openError }),
+    };
+
+    const merged = mergeProviders(mnfstProviders, openProviders);
+    // Providers that are mainland-China-only, that need a payment card for
+    // their free tier, or that have nothing actionable at all (no endpoint
+    // to add and no page to open) are left out of the list the page shows.
+    const filtered = applyFilters(merged);
+    const providers = filtered.kept;
+    const finishedAt = this.now();
+    const snapshot: Snapshot = {
+      providers,
+      updatedAt: new Date(finishedAt).toISOString(),
+      fetchedAt: finishedAt,
+      stale: false,
+      fromCache: false,
+      warnings,
+      sources: { mnfst: mnfstState, openfreellm: openState },
+      filtered: {
+        chinaOnly: filtered.chinaOnly.map((provider) => provider.name),
+        cardRequired: filtered.cardRequired.map((provider) => provider.name),
+        unusable: filtered.unusable.map((provider) => provider.name),
+      },
+    };
+
+    if (!mnfstState.ok && !openState.ok) {
+      if (this.cache) {
+        const cachedAt = new Date(this.cache.fetchedAt).toISOString();
+        return {
+          ...this.cache,
+          stale: true,
+          fromCache: true,
+          warnings: [...warnings, `Showing cached data from ${cachedAt}.`],
+        };
+      }
+      // Do not cache a total failure: the next open/refresh retries at once.
+      return snapshot;
+    }
+
+    this.cache = snapshot;
+    return snapshot;
+  }
+}

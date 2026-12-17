@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Free APIs">
+  <style>
+    /* magpie draws a plugin page's icon as a picture in its sidebar, so
+       currentColor does not reach it. The window turns a one-tone mark into
+       a mask of its own colour; until it has, these keep the glyph
+       readable on the sidebar's ground in either theme. */
+    .glyph { stroke: #1f2937; }
+    @media (prefers-color-scheme: dark) {
+      .glyph { stroke: #e5e5e5; }
+    }
+  </style>
+  <g class="glyph">
+    <path d="M13.8 2.6 5.6 12.8h5.6l-1 8.6L18.4 11.2h-5.6z"/>
+    <path d="M18.6 2.4q.6 1.7 2.3 2.3-1.7.6-2.3 2.3-.6-1.7-2.3-2.3 1.7-.6 2.3-2.3z"/>
+  </g>
+</svg>
