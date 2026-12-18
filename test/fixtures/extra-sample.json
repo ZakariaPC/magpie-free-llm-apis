@@ -1,0 +1,13 @@
+[
+  {
+    "id": "xkiro",
+    "name": "xKiro",
+    "baseUrl": "https://api.xkiro.com/v1",
+    "websiteUrl": "https://xkiro.com",
+    "keysUrl": "https://xkiro.com/dashboard",
+    "models": [],
+    "requiresKey": true,
+    "category": "ongoing",
+    "notes": "500K free tokens/day (doubles to 1M/day permanently after Telegram verification + 30M one-time bonus for 30 days). Create key in Dashboard -> API keys."
+  }
+]

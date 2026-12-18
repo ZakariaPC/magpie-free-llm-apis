@@ -1,4 +1,4 @@
-export type SourceName = "mnfst" | "open-free-llm-api";
+export type SourceName = "mnfst" | "open-free-llm-api" | "free-llm-api-hub" | "custom";
 
 export interface ModelDetail {
   id: string;
@@ -14,6 +14,8 @@ export interface Provider {
   name: string;
   baseUrl: string;
   keysUrl: string;
+  /** The provider's human docs/signup page, when a source lists one. */
+  docsUrl: string;
   websiteUrl: string;
   models: string[];
   requiresKey: boolean;
@@ -35,6 +37,16 @@ export interface Provider {
   openAiBaseUrl: string;
   /** The icon URL the page shows and the import link hands Magpie. */
   iconUrl: string;
+  /**
+   * Whether the free tier requires a payment card: true = yes (the provider
+   * is filtered out), false = no, null = the sources do not say (the page
+   * shows a subtle "Card?" badge instead of guessing).
+   */
+  cardRequired: boolean | null;
+  /** Whether signing up needs a (non-China) phone number; shown as a note, never hidden. */
+  phoneRequired: boolean | null;
+  /** "ongoing" for a renewable free tier, "trial" for one-time credits, "" when unknown. */
+  category: string;
 }
 
 export interface MnfstModelRaw {
@@ -114,12 +126,55 @@ export interface OpenFreellmReadme {
   directory: Record<string, OpenFreellmDirectoryEntry>;
 }
 
+/** A provider row of pacocartones/free-llm-api-hub's dataset. */
+export interface HubProviderRaw {
+  slug?: unknown;
+  name?: unknown;
+  category?: unknown;
+  free_type?: unknown;
+  free_tier?: unknown;
+  rate_limits?: unknown;
+  notes?: unknown;
+  expires?: unknown;
+  docs_url?: unknown;
+  keys_url?: unknown;
+  playground_url?: unknown;
+  modalities?: unknown;
+  models_free?: unknown;
+  openai_compatible?: unknown;
+  openai_base_url?: unknown;
+  phone_required?: unknown;
+  card_required?: unknown;
+  is_text_llm?: unknown;
+  free_limits?: unknown;
+  probe_status?: unknown;
+  verified?: unknown;
+}
+
+export interface HubData {
+  generated: string;
+  providers: HubProviderRaw[];
+}
+
 export interface SourceState {
   ok: boolean;
   url: string;
   error?: string;
   updatedAt?: string;
   count: number;
+}
+
+export interface ExtraProviderRaw {
+  id?: unknown;
+  name?: unknown;
+  baseUrl?: unknown;
+  websiteUrl?: unknown;
+  keysUrl?: unknown;
+  docsUrl?: unknown;
+  models?: unknown;
+  requiresKey?: unknown;
+  category?: unknown;
+  notes?: unknown;
 }
 
 export interface Snapshot {
@@ -132,6 +187,7 @@ export interface Snapshot {
   sources: {
     mnfst: SourceState;
     openfreellm: SourceState;
+    hub: SourceState;
   };
   /** The providers the filters left out, and why. */
   filtered: {

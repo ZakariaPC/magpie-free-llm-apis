@@ -1,10 +1,13 @@
 import type { Provider, SourceName } from "./types.ts";
 import { iconUrl } from "./icons.ts";
+import { confirmCardRequired } from "./filters.ts";
 import {
   baseUrlKey,
   domainKey,
+  firstHttpsUrl,
   isLocalHost,
   normalizeName,
+  normalizeWebUrl,
   originOf,
   uniqueStrings,
 } from "./util.ts";
@@ -104,8 +107,18 @@ export function finalizeProvider(input: Provider): Provider {
   provider.requiresKey = !isKeyless(provider);
   provider.baseUrl = preferredBaseUrl(provider);
   provider.websiteUrl = provider.websiteUrl || originOf(provider.baseUrl) || originOf(provider.keysUrl);
+  // A card with no dedicated key page still gets a Get Key button: the
+  // provider's docs/signup page, then its website, is a working HTTPS
+  // destination where the reader can find the key. Only a card with none of
+  // them is left without one (and the page says so).
+  provider.keysUrl = firstHttpsUrl(provider.keysUrl, provider.docsUrl, provider.websiteUrl);
+  provider.docsUrl = normalizeWebUrl(provider.docsUrl);
   provider.aliases = uniqueStrings([...provider.aliases, normalizeName(provider.name), provider.id]);
   provider.iconUrl = iconUrl(provider);
+  // Resolve the tristate card flag from the column and notes the sources
+  // give, so the page's "Card?" badge only appears when nothing at all is
+  // known.
+  provider.cardRequired = confirmCardRequired(provider);
 
   let blockedReason = "";
   if (!provider.baseUrl) {
@@ -128,8 +141,7 @@ export function finalizeProvider(input: Provider): Provider {
 function cloneProvider(provider: Provider): Provider {
   return {
     ...provider,
-    sources: [...provider.sources],
-    aliases: [...provider.aliases],
+    sources: [...provider.sources],    aliases: [...provider.aliases],
     models: [...provider.models],
     modelDetails: provider.modelDetails.map((detail) => ({ ...detail })),
     protocols: [...provider.protocols],
@@ -163,7 +175,15 @@ function mergeNotes(left: string, right: string): string {
   const lowerB = b.toLowerCase();
   if (lowerA.includes(lowerB)) return a;
   if (lowerB.includes(lowerA)) return b;
-  return `${a} · ${b}`;
+  // Two sources often state the same thing (a remap note, a free-tier
+  // summary); keep each distinct sentence once, in order.
+  const segments = a.split(/\s*·\s*/);
+  for (const segment of b.split(/\s*·\s*/)) {
+    if (!segments.some((existing) => existing.toLowerCase() === segment.toLowerCase())) {
+      segments.push(segment);
+    }
+  }
+  return segments.join(" · ");
 }
 
 function mergeInto(target: Provider, incoming: Provider): void {
@@ -184,6 +204,8 @@ function mergeInto(target: Provider, incoming: Provider): void {
   ) {
     target.keysUrl = incoming.keysUrl;
   }
+
+  if (!target.docsUrl && incoming.docsUrl) target.docsUrl = incoming.docsUrl;
 
   if (!target.websiteUrl && incoming.websiteUrl) target.websiteUrl = incoming.websiteUrl;
 
@@ -229,6 +251,14 @@ function mergeInto(target: Provider, incoming: Provider): void {
   }
   target.protocols = uniqueStrings([...target.protocols, ...incoming.protocols]);
   if (!target.creditCard && incoming.creditCard) target.creditCard = incoming.creditCard;
+
+  // The tristate card flag: a definite yes or no from any source fills a
+  // null; nothing else overrides a definite answer.
+  if (target.cardRequired == null && incoming.cardRequired != null) {
+    target.cardRequired = incoming.cardRequired;
+  }
+  if (!target.phoneRequired && incoming.phoneRequired) target.phoneRequired = incoming.phoneRequired;
+  if (!target.category && incoming.category) target.category = incoming.category;
 }
 
 const GENERIC_NAME_TOKENS = new Set(["api", "ai", "cloud", "labs", "free", "the", "and", "com", "io", "app", "chat"]);

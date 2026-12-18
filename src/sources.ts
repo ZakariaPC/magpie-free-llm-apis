@@ -1,4 +1,6 @@
 import type {
+  HubData,
+  HubProviderRaw,
   MnfstData,
   MnfstProviderRaw,
   MnfstReadme,
@@ -11,6 +13,8 @@ import type {
   Provider,
   SourceName,
 } from "./types.ts";
+import { creditCardColumnValue } from "./filters.ts";
+import { isUsableBaseUrl } from "./merge.ts";
 import {
   cleanText,
   errorMessage,
@@ -28,6 +32,8 @@ export const SOURCE_URLS = {
   mnfstReadme: "https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/README.md",
   openStatus: "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/status.json",
   openReadme: "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
+  hub: "https://freellmapihub.com/api/v1/providers.json",
+  hubFallback: "https://raw.githubusercontent.com/pacocartones/free-llm-api-hub/main/data/providers.json",
 } as const;
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -347,6 +353,7 @@ export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: O
         : [];
       const maxContextRaw = Number(raw.max_context);
       const freeCountRaw = Number(raw.free_models_count);
+      const creditCard = pickCreditCard(qr?.creditCard, dir?.creditCard);
       push(
         makeProvider({
           name,
@@ -361,7 +368,8 @@ export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: O
           freeModelsCount: Number.isFinite(freeCountRaw) && freeCountRaw >= 0 ? freeCountRaw : null,
           maxContext: Number.isFinite(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : null,
           protocols,
-          creditCard: pickCreditCard(qr?.creditCard, dir?.creditCard),
+          creditCard,
+          cardRequired: creditCardColumnValue(creditCard),
         }),
       );
     }
@@ -384,6 +392,7 @@ export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: O
       const keysUrl = qr?.keysUrl || "";
       const models = uniqueStrings(bm?.models || []);
       const rateLimits = uniqueStrings(bm?.rateLimits || []).join("; ");
+      const creditCard = pickCreditCard(qr?.creditCard, dir?.creditCard);
       push(
         makeProvider({
           name,
@@ -398,7 +407,8 @@ export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: O
           freeModelsCount: parseCount(dir?.freeModels),
           maxContext: null,
           protocols: [],
-          creditCard: pickCreditCard(qr?.creditCard, dir?.creditCard),
+          creditCard,
+          cardRequired: creditCardColumnValue(creditCard),
         }),
       );
     }
@@ -407,10 +417,83 @@ export function normalizeOpenFreellm(status: OpenFreellmStatus | null, readme: O
   return out;
 }
 
+export function parseHubData(raw: string | unknown): HubData {
+  let data: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`free-llm-api-hub providers.json is not valid JSON: ${errorMessage(error)}`);
+    }
+  }
+  if (!data || typeof data !== "object" || !Array.isArray((data as { providers?: unknown }).providers)) {
+    throw new Error("free-llm-api-hub providers.json has no providers array");
+  }
+  const obj = data as { generated?: unknown; providers: unknown[] };
+  return {
+    generated: cleanText(obj.generated),
+    providers: obj.providers.filter((item): item is HubProviderRaw => Boolean(item) && typeof item === "object"),
+  };
+}
+
+function hubExpiresNote(expires: unknown): string {
+  const text = cleanText(expires);
+  return text ? `Free offer expires: ${text}` : "";
+}
+
+/**
+ * Normalizes the free-llm-api-hub dataset.
+ *
+ * Only text/chat LLM entries with a confirmed OpenAI-compatible endpoint
+ * are kept (skip image-only, STT/TTS-only, embedding-only, rerank-only or
+ * OCR-only rows). The dataset's tristate `card_required` maps straight to
+ * the provider's tristate, so an unconfirmed card requirement stays
+ * visible with a "Card?" badge instead of being guessed away, and a
+ * `category` of "trial" marks one-time credit offers.
+ */
+export function normalizeHub(data: HubData): Provider[] {
+  const out: Provider[] = [];
+  for (const raw of data.providers) {
+    const name = cleanText(raw.name);
+    if (!name) continue;
+    if (raw.is_text_llm !== true) continue;
+    if (raw.openai_compatible !== true) continue;
+    const baseUrl = normalizeBaseUrl(raw.openai_base_url);
+    if (!baseUrl || !isUsableBaseUrl(baseUrl)) continue;
+
+    const models = uniqueStrings((Array.isArray(raw.models_free) ? raw.models_free : []).map((model) => cleanText(model)));
+    const notes = uniqueStrings([cleanText(raw.free_tier), cleanText(raw.notes), hubExpiresNote(raw.expires)]).join(" · ");
+    const cardRequired = raw.card_required === true ? true : raw.card_required === false ? false : null;
+    const probeStatus = cleanText(raw.probe_status);
+
+    out.push(
+      makeProvider({
+        name,
+        baseUrl,
+        keysUrl: normalizeWebUrl(raw.keys_url),
+        docsUrl: normalizeWebUrl(raw.docs_url) || normalizeWebUrl(raw.playground_url),
+        models,
+        rateLimits: cleanRateLimit(raw.rate_limits),
+        notes,
+        status: probeStatus === "live" || probeStatus === "auth-ok" ? "Operational" : "",
+        sources: ["free-llm-api-hub"],
+        aliases: [...nameKeys(name), normalizeName(cleanText(raw.slug))],
+        freeModelsCount: models.length,
+        creditCard: cardRequired === true ? "Yes" : cardRequired === false ? "No" : "",
+        cardRequired,
+        phoneRequired: raw.phone_required === true ? true : null,
+        category: cleanText(raw.category),
+      }),
+    );
+  }
+  return out;
+}
+
 function makeProvider(input: {
   name: string;
   baseUrl: string;
   keysUrl: string;
+  docsUrl?: string;
   websiteUrl?: string;
   models: string[];
   modelDetails?: ModelDetail[];
@@ -425,12 +508,16 @@ function makeProvider(input: {
   creditCard?: string;
   country?: string;
   openAiBaseUrl?: string;
+  cardRequired?: boolean | null;
+  phoneRequired?: boolean | null;
+  category?: string;
 }): Provider {
   return {
     id: slugify(input.name),
     name: input.name,
     baseUrl: input.baseUrl,
     keysUrl: input.keysUrl,
+    docsUrl: input.docsUrl || "",
     websiteUrl: input.websiteUrl || originOf(input.baseUrl) || originOf(input.keysUrl),
     models: uniqueStrings(input.models),
     requiresKey: true,
@@ -449,5 +536,8 @@ function makeProvider(input: {
     country: input.country || "",
     openAiBaseUrl: input.openAiBaseUrl || "",
     iconUrl: "",
+    cardRequired: input.cardRequired ?? null,
+    phoneRequired: input.phoneRequired ?? null,
+    category: input.category || "",
   };
 }

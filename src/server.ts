@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DatasetStore, type SourceUrls } from "./dataset.ts";
 import { buildImportLink } from "./import-link.ts";
+import { matchInstalledProvider, nextCopyIdentity, normalizeInstalledProviders, type InstalledProvider } from "./installed.ts";
 import { openExternal, type OpenResult } from "./open.ts";
 import { errorMessage, safeExternalUrl } from "./util.ts";
 
@@ -59,6 +60,7 @@ export interface StartServerOptions {
   fetchImpl?: typeof fetch;
   opener?: Opener;
   urls?: Partial<SourceUrls>;
+  extraPath?: string;
   now?: () => number;
 }
 
@@ -141,7 +143,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   for await (const chunk of req) {
     const buffer = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
     size += buffer.length;
-    if (size > 16 * 1024) throw new HttpError(413, "request body too large");
+    // The import body may carry the page's providers:list result (ids,
+    // names and, on a host that gives them, base URLs), so it has more
+    // room than the other small JSON bodies.
+    if (size > 256 * 1024) throw new HttpError(413, "request body too large");
     chunks.push(buffer);
   }
   if (!size) return {};
@@ -243,6 +248,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
     ttlMs: options.ttlMs,
     timeoutMs: options.timeoutMs,
     urls: options.urls,
+    extraPath: options.extraPath,
     now: options.now,
   });
   const opener: Opener = options.opener ?? openExternal;
@@ -390,15 +396,41 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
           sendJson(res, 400, { error: provider.importBlockedReason || "provider cannot be imported" });
           return;
         }
+
+        const installed: InstalledProvider[] = normalizeInstalledProviders(body.installed);
+        const copy = body.mode === "copy" || body.copy === true;
         let link: string;
         try {
-          link = buildImportLink(provider);
+          if (copy) {
+            // A copy gets a fresh id and display name so Magpie's import
+            // adds a separate entry instead of replacing the existing
+            // provider and its keys.
+            const identity = nextCopyIdentity(provider, installed);
+            link = buildImportLink(provider, identity);
+          } else {
+            const match = matchInstalledProvider(provider, installed);
+            if (match) {
+              sendJson(res, 409, {
+                error:
+                  "This provider is already in Magpie. Importing with the same id would replace it and its keys; use Add as copy for a separate entry.",
+                match: match.kind,
+                installed: match.item,
+              });
+              return;
+            }
+            link = buildImportLink(provider);
+          }
         } catch (error) {
           sendJson(res, 400, { error: errorMessage(error) });
           return;
         }
         const result = await openSafely(link);
-        sendJson(res, 200, { ok: result.ok, link, ...(result.error ? { error: result.error } : {}) });
+        sendJson(res, 200, {
+          ok: result.ok,
+          link,
+          ...(copy ? { copy: true } : {}),
+          ...(result.error ? { error: result.error } : {}),
+        });
         return;
       }
 

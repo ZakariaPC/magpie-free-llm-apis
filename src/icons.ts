@@ -76,6 +76,13 @@ const BRAND_DOMAIN_OVERRIDES: Record<string, string> = {
   "api.apihub.agnes-ai.com": "agnes-ai.com",
   "apihub.agnes-ai.com": "agnes-ai.com",
   "platform.agnes-ai.com": "agnes-ai.com",
+  // Z.ai's international platform and the curated local entries.
+  "api.z.ai": "z.ai",
+  "z.ai": "z.ai",
+  "api.xkiro.com": "xkiro.com",
+  "xkiro.com": "xkiro.com",
+  "api.siliconflow.com": "siliconflow.com",
+  "cloud.siliconflow.com": "siliconflow.com",
 };
 
 function hostOf(url: string): string {

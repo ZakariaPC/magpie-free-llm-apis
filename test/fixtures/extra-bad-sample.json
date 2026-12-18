@@ -1,0 +1,18 @@
+[
+  {
+    "id": "no-url",
+    "name": "No URL",
+    "baseUrl": "",
+    "notes": "Should be skipped."
+  },
+  {
+    "id": "valid-entry",
+    "name": "Valid Entry",
+    "baseUrl": "https://api.valid-entry.example/v1",
+    "websiteUrl": "https://valid-entry.example",
+    "models": ["valid-1"],
+    "requiresKey": false,
+    "category": "ongoing",
+    "notes": "A hand-curated entry."
+  }
+]

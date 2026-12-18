@@ -8,8 +8,17 @@
 
   const state = {
     providers: [],
+    installed: [],
     installedIds: new Set(),
     installedNames: new Set(),
+    installedBaseUrls: new Map(),
+    hostApi: {
+      available: false,
+      hasBaseUrls: false,
+      read: "providers:list",
+      fields: [],
+      error: "",
+    },
     query: "",
     filter: "all",
     view: "providers",
@@ -39,6 +48,63 @@
       .trim();
   }
 
+  function canonicalId(value) {
+    const slug = normalizeKey(value)
+      .replace(/\s+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64);
+    return slug || "provider";
+  }
+
+  /**
+   * A base URL normalized the way src/installed.ts does: origin plus path,
+   * with trailing slashes and case ignored.
+   */
+  function comparableBaseUrl(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+      if (url.username || url.password) return "";
+      const path = url.pathname.replace(/\/+$/, "").toLowerCase();
+      return url.origin.toLowerCase() + path;
+    } catch {
+      return "";
+    }
+  }
+
+  function installedBaseUrl(item) {
+    if (!item || typeof item !== "object") return "";
+    const api = item.api;
+    const endpoints = item.endpoints;
+    const values = [
+      item.baseUrl,
+      item.baseURL,
+      item.base_url,
+      item.chat,
+      typeof api === "string" ? api : api && typeof api === "object" ? api.chat : "",
+      endpoints && typeof endpoints === "object" ? endpoints.chat || endpoints.openai : "",
+    ];
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) return value.trim().slice(0, 500);
+    }
+    return "";
+  }
+
+  function normalizeInstalledList(list) {
+    const out = [];
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const id = typeof item.id === "string" ? item.id.trim().slice(0, 100) : "";
+      const name = typeof item.name === "string" ? item.name.trim().slice(0, 120) : "";
+      if (!id && !name) continue;
+      out.push({ id, name, baseUrl: installedBaseUrl(item) });
+      if (out.length >= 5000) break;
+    }
+    return out;
+  }
+
   function providerKeys(provider) {
     const keys = new Set();
     const values = [provider.id, provider.name, ...(Array.isArray(provider.aliases) ? provider.aliases : [])];
@@ -50,25 +116,71 @@
   }
 
   function readInstalledList(list) {
+    const rawItems = Array.isArray(list) ? list.filter((item) => item && typeof item === "object") : [];
+    const fields = new Set();
+    for (const item of rawItems.slice(0, 20)) {
+      for (const key of Object.keys(item)) {
+        if (key !== "icon") fields.add(key);
+      }
+    }
+    const items = normalizeInstalledList(rawItems);
     const ids = new Set();
     const names = new Set();
-    for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const id = normalizeKey(item.id);
-      const name = normalizeKey(item.name);
-      if (id) ids.add(id);
-      if (name) names.add(name);
+    const bases = new Map();
+    for (const item of items) {
+      if (item.id) {
+        const canonical = canonicalId(item.id);
+        if (canonical) ids.add(canonical);
+        const named = normalizeKey(item.id);
+        if (named) names.add(named);
+      }
+      if (item.name) {
+        const named = normalizeKey(item.name);
+        if (named) names.add(named);
+      }
+      const base = comparableBaseUrl(item.baseUrl);
+      if (base && !bases.has(base)) bases.set(base, item);
     }
+    state.installed = items;
     state.installedIds = ids;
     state.installedNames = names;
+    state.installedBaseUrls = bases;
+    state.hostApi = {
+      available: true,
+      hasBaseUrls: bases.size > 0,
+      read: "providers:list",
+      fields: [...fields].sort(),
+      error: "",
+    };
+  }
+
+  /**
+   * How Magpie already has this provider: normalized base URL first, then
+   * canonical id (slug), then canonical name/alias. The base URL comparison
+   * runs whenever the host's providers:list includes one; Magpie's current
+   * page read gives ids and names only, which the page reports plainly.
+   */
+  function matchInstalled(provider) {
+    if (!state.installed.length) return null;
+    const wantedBases = [comparableBaseUrl(provider.baseUrl), comparableBaseUrl(provider.openAiBaseUrl)].filter(Boolean);
+    for (const base of wantedBases) {
+      const item = state.installedBaseUrls.get(base);
+      if (item) return { kind: "baseUrl", item };
+    }
+    const wantedId = canonicalId(provider.id || provider.name);
+    if (wantedId && state.installedIds.has(wantedId)) {
+      return { kind: "id", item: state.installed.find((item) => canonicalId(item.id) === wantedId) || null };
+    }
+    for (const key of providerKeys(provider)) {
+      if (state.installedNames.has(key)) {
+        return { kind: "name", item: state.installed.find((item) => normalizeKey(item.name) === key || normalizeKey(item.id) === key) || null };
+      }
+    }
+    return null;
   }
 
   function isAdded(provider) {
-    if (!state.installedIds.size && !state.installedNames.size) return false;
-    for (const key of providerKeys(provider)) {
-      if (state.installedIds.has(key) || state.installedNames.has(key)) return true;
-    }
-    return false;
+    return Boolean(matchInstalled(provider));
   }
 
   function matchesQuery(provider, query) {
@@ -111,6 +223,46 @@
     if (/degraded|slow|partial/.test(value)) return "warn";
     if (/offline|down|outage|error/.test(value)) return "bad";
     return "unknown";
+  }
+
+  const SOURCE_LABELS = {
+    mnfst: "mnfst",
+    "open-free-llm-api": "freellm",
+    "free-llm-api-hub": "api hub",
+    custom: "curated",
+  };
+
+  const SOURCE_TITLES = {
+    mnfst: "awesome-free-llm-apis (mnfst)",
+    "open-free-llm-api": "awesome-freellm-apis",
+    "free-llm-api-hub": "free-llm-api-hub",
+    custom: "Curated locally (data/extra-providers.json)",
+  };
+
+  /**
+   * The small notes that keep an entry honest without hiding it: an
+   * unconfirmed card requirement (only matters when a signup exists), a
+   * phone-verification step, and trial/one-time credit offers that are not
+   * ongoing free tiers.
+   */
+  function renderCaveats(provider) {
+    const frag = document.createDocumentFragment();
+    if (provider.cardRequired === null && provider.requiresKey) {
+      const badge = el("span", "badge badge-card", "Card?");
+      badge.title = "Whether a payment card is needed is unconfirmed — check the provider's signup page";
+      frag.appendChild(badge);
+    }
+    if (provider.phoneRequired === true) {
+      const badge = el("span", "badge badge-phone", "Phone");
+      badge.title = "Signing up requires a (non-China) phone number";
+      frag.appendChild(badge);
+    }
+    if (provider.category === "trial") {
+      const badge = el("span", "badge badge-trial", "Trial");
+      badge.title = "One-time free credit, not an ongoing free tier";
+      frag.appendChild(badge);
+    }
+    return frag;
   }
 
   /**
@@ -284,19 +436,45 @@
   }
 
   async function readInstalled() {
-    try {
-      const bridge = window.magpie;
-      if (bridge && typeof bridge.read === "function") {
-        const list = await bridge.read("providers:list", {});
-        if (Array.isArray(list)) {
-          readInstalledList(list);
-          return true;
-        }
-      }
-    } catch {
-      // Older Magpie or standalone use: Added detection stays off.
+    const bridge = window.magpie;
+    if (!bridge || typeof bridge.read !== "function") {
+      state.installed = [];
+      state.installedIds = new Set();
+      state.installedNames = new Set();
+      state.installedBaseUrls = new Map();
+      state.hostApi = {
+        available: false,
+        hasBaseUrls: false,
+        read: "providers:list",
+        fields: [],
+        error: "magpie.read is not available in this page (standalone preview or an older Magpie)",
+      };
+      return false;
     }
-    return false;
+    try {
+      const list = await bridge.read("providers:list", {});
+      if (Array.isArray(list)) {
+        readInstalledList(list);
+        return true;
+      }
+      state.hostApi = {
+        available: false,
+        hasBaseUrls: false,
+        read: "providers:list",
+        fields: [],
+        error: "magpie.read('providers:list') returned an unexpected value",
+      };
+      return false;
+    } catch (error) {
+      state.hostApi = {
+        available: false,
+        hasBaseUrls: false,
+        read: "providers:list",
+        fields: [],
+        error: error && error.message ? error.message : String(error || "providers:list refused"),
+      };
+      return false;
+    }
   }
 
   async function load(options) {
@@ -410,6 +588,33 @@
     }
   }
 
+  /**
+   * Says what the Added check could actually read from Magpie. Magpie's
+   * providers:list read gives ids and names (and a logo), not base URLs;
+   * the page states that instead of implying a URL comparison ran.
+   */
+  function renderDetectionNote() {
+    const box = $("detection-note");
+    if (!box) return;
+    if (!state.providers.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    let message;
+    if (!state.hostApi.available) {
+      message = "Added check unavailable: " + (state.hostApi.error || "magpie.read('providers:list') is not available.");
+    } else if (state.hostApi.hasBaseUrls) {
+      message = "Added check: Magpie providers:list (id, name and base URL).";
+    } else {
+      message =
+        "Added check: Magpie providers:list gives id and name only (no base URL), so matching uses canonical id and name; a same-endpoint provider with a different name may not be flagged.";
+    }
+    box.textContent = message;
+    box.title = state.hostApi.fields.length ? "providers:list fields: " + state.hostApi.fields.join(", ") : "";
+    box.hidden = false;
+  }
+
   function renderSkeleton() {
     const wrap = el("div", "skeleton-list");
     for (let i = 0; i < 4; i++) {
@@ -489,22 +694,41 @@
     }
   }
 
-  async function addToMagpie(provider, button) {
+  async function addToMagpie(provider, button, mode) {
+    const copy = mode === "copy";
     if (!provider.importable || state.addedBusy.has(provider.id)) return;
     state.addedBusy.add(provider.id);
     const original = button.textContent;
     button.disabled = true;
-    button.textContent = "Opening…";
+    button.textContent = copy ? "Preparing…" : "Opening…";
     try {
-      const result = await postJson("api/import", { providerId: provider.id });
+      const payload = {
+        providerId: provider.id,
+        installed: state.installed,
+        ...(copy ? { mode: "copy" } : {}),
+      };
+      const result = await postJson("api/import", payload);
       if (result && result.ok) {
-        showToast(
-          provider.requiresKey
-            ? "Magpie's import dialog should now be open — paste your API key and press Add"
-            : "Magpie's import dialog should now be open — press Add (no key needed)",
-        );
+        if (copy) {
+          showToast(
+            provider.requiresKey
+              ? "Magpie's import dialog should now be open for a separate copy — paste your key and press Add; the existing provider is untouched"
+              : "Magpie's import dialog should now be open for a separate copy — press Add (no key needed); the existing provider is untouched",
+          );
+        } else {
+          showToast(
+            provider.requiresKey
+              ? "Magpie's import dialog should now be open — paste your API key and press Add"
+              : "Magpie's import dialog should now be open — press Add (no key needed)",
+          );
+        }
       } else if (result && result.link) {
-        await copyText(result.link, "Couldn't open Magpie automatically — import link copied");
+        await copyText(
+          result.link,
+          copy
+            ? "Couldn't open Magpie automatically — copy import link copied (creates a separate provider entry)"
+            : "Couldn't open Magpie automatically — import link copied",
+        );
       } else {
         showToast("Could not open Magpie's import dialog");
       }
@@ -517,6 +741,11 @@
     }
   }
 
+  const ADDED_KEY_NOTE =
+    "Already added — to keep your existing keys, open this provider in Magpie's Providers editor and click Add another key.";
+  const COPY_NOTE =
+    "Add as copy creates a separate provider entry with a new id and name rather than appending to the existing one.";
+
   /** Shared by the provider cards and the models view rows. */
   function renderProviderActions(provider) {
     const actions = el("div", "card-actions");
@@ -524,12 +753,41 @@
     getKey.type = "button";
     if (!provider.keysUrl) {
       getKey.disabled = true;
-      getKey.title = "No API key page listed";
+      getKey.title = "No API key or signup page listed";
     } else {
       getKey.title = "Open " + provider.keysUrl + " in your browser";
       getKey.addEventListener("click", () => openKeyPage(provider, getKey));
     }
     actions.appendChild(getKey);
+
+    if (isAdded(provider)) {
+      // Magpie's import replaces an existing provider with the same id
+      // (key and all), so the primary slot is a safe status, never a direct
+      // Replace. The reader adds another key in Magpie's own editor.
+      const safe = el("span", "btn btn-secondary added-state", "Added");
+      safe.setAttribute("role", "status");
+      safe.title = ADDED_KEY_NOTE;
+      actions.appendChild(safe);
+
+      if (provider.importable) {
+        const copy = el("button", "btn btn-secondary", "Add as copy");
+        copy.type = "button";
+        copy.title =
+          "Open Magpie's import dialog with a unique id and name so it creates a separate provider entry instead of replacing the existing one";
+        copy.addEventListener("click", () => addToMagpie(provider, copy, "copy"));
+        actions.appendChild(copy);
+      }
+
+      const noteText = ADDED_KEY_NOTE + (provider.importable ? " " + COPY_NOTE : "");
+      const note = el("p", "added-note", noteText);
+      note.title = noteText;
+      actions.appendChild(note);
+
+      if (!provider.importable && provider.importBlockedReason) {
+        actions.appendChild(el("span", "blocked-hint", provider.importBlockedReason));
+      }
+      return actions;
+    }
 
     const add = el("button", "btn btn-primary", "Add to Magpie");
     add.type = "button";
@@ -578,12 +836,13 @@
       badge.title = "Already in Magpie";
       titleRow.appendChild(badge);
     }
+    titleRow.appendChild(renderCaveats(provider));
     head.appendChild(titleRow);
 
     const sources = el("div", "source-tags");
     for (const source of Array.isArray(provider.sources) ? provider.sources : []) {
-      const tag = el("span", "source-tag", source === "mnfst" ? "mnfst" : "freellm");
-      tag.title = source === "mnfst" ? "awesome-free-llm-apis (mnfst)" : "awesome-freellm-apis";
+      const tag = el("span", "source-tag", SOURCE_LABELS[source] || source);
+      tag.title = SOURCE_TITLES[source] || source;
       sources.appendChild(tag);
     }
     head.appendChild(sources);
@@ -699,6 +958,7 @@
       badge.title = "Already in Magpie";
       titleRow.appendChild(badge);
     }
+    titleRow.appendChild(renderCaveats(provider));
     info.appendChild(titleRow);
 
     if (provider.rateLimits) {
@@ -776,6 +1036,7 @@
     renderWarning();
     renderViews();
     renderFilters();
+    renderDetectionNote();
     renderContent();
   }
 

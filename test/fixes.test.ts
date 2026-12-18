@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
+  normalizeHub,
   normalizeMnfst,
   normalizeOpenFreellm,
+  parseHubData,
   parseMnfstData,
   parseMnfstReadme,
   parseOpenFreellmReadme,
@@ -10,23 +12,29 @@ import {
 } from "../src/sources.ts";
 import { isUsableBaseUrl, mergeProviders, preferredBaseUrl } from "../src/merge.ts";
 import { buildImportLink } from "../src/import-link.ts";
-import { applyFilters, isChinaOnly, isUnusable, requiresCreditCard } from "../src/filters.ts";
+import { applyFilters, confirmCardRequired, creditCardColumnValue, isChinaOnly, isUnusable, requiresCreditCard } from "../src/filters.ts";
 import { isKeyless } from "../src/merge.ts";
+import { applyInternationalRemaps } from "../src/remap.ts";
 import { brandDomain, iconUrl, rootDomain } from "../src/icons.ts";
 import type { Provider } from "../src/types.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 
 function realMerged(): Provider[] {
-  const mnfst = normalizeMnfst(
-    parseMnfstData(fixture("mnfst-sample.json")),
-    parseMnfstReadme(fixture("mnfst-readme-sample.md")),
+  const mnfst = applyInternationalRemaps(
+    normalizeMnfst(
+      parseMnfstData(fixture("mnfst-sample.json")),
+      parseMnfstReadme(fixture("mnfst-readme-sample.md")),
+    ),
   );
-  const open = normalizeOpenFreellm(
-    parseOpenFreellmStatus(fixture("openfreellm-status-sample.json")),
-    parseOpenFreellmReadme(fixture("openfreellm-readme-sample.md")),
+  const open = applyInternationalRemaps(
+    normalizeOpenFreellm(
+      parseOpenFreellmStatus(fixture("openfreellm-status-sample.json")),
+      parseOpenFreellmReadme(fixture("openfreellm-readme-sample.md")),
+    ),
   );
-  return mergeProviders(mnfst, open);
+  const hub = applyInternationalRemaps(normalizeHub(parseHubData(fixture("hub-sample.json"))));
+  return mergeProviders(mnfst, open, hub);
 }
 
 function provider(overrides: Partial<Provider> = {}): Provider {
@@ -35,6 +43,7 @@ function provider(overrides: Partial<Provider> = {}): Provider {
     name: "Acme",
     baseUrl: "https://api.acme.example/v1",
     keysUrl: "https://acme.example/keys",
+    docsUrl: "https://acme.example/docs",
     websiteUrl: "https://acme.example",
     models: ["acme-1"],
     requiresKey: true,
@@ -53,6 +62,9 @@ function provider(overrides: Partial<Provider> = {}): Provider {
     country: "US",
     openAiBaseUrl: "",
     iconUrl: "",
+    cardRequired: null,
+    phoneRequired: null,
+    category: "ongoing",
     ...overrides,
   };
 }
@@ -218,42 +230,37 @@ describe("fix 2: provider icons", () => {
 // Fix 3: China-only providers
 // ---------------------------------------------------------------------------
 
-describe("fix 3: China-only providers are excluded", () => {
-  test("a provider whose country is CN is excluded", () => {
-    expect(isChinaOnly(provider({ country: "CN" }))).toBe(true);
-    expect(isChinaOnly(provider({ country: "cn" }))).toBe(true);
-    expect(isChinaOnly(provider({ country: "US" }))).toBe(false);
-  });
-
-  test("a provider on a .cn domain is excluded", () => {
-    expect(isChinaOnly(provider({ baseUrl: "https://open.bigmodel.cn/api/paas/v4" }))).toBe(true);
-    expect(isChinaOnly(provider({ baseUrl: "", keysUrl: "https://modelscope.cn/my/myaccesstoken" }))).toBe(true);
+describe("fix 3: mainland-China-only providers are excluded, international ones kept", () => {
+  test("a provider on .cn endpoints with nothing international is excluded", () => {
+    expect(isChinaOnly(provider({ country: "CN", baseUrl: "https://open.bigmodel.cn/api/paas/v4", keysUrl: "", websiteUrl: "" }))).toBe(true);
+    expect(isChinaOnly(provider({ country: "CN", baseUrl: "https://api.siliconflow.cn/v1", keysUrl: "", websiteUrl: "" }))).toBe(true);
+    expect(isChinaOnly(provider({ baseUrl: "", keysUrl: "https://modelscope.cn/my/myaccesstoken", websiteUrl: "" }))).toBe(true);
     expect(isChinaOnly(provider({ baseUrl: "", keysUrl: "", websiteUrl: "https://api.siliconflow.cn/v1" }))).toBe(true);
-    expect(isChinaOnly(provider({ baseUrl: "", keysUrl: "https://dashscope.aliyuncs.com/x" }))).toBe(false);
   });
 
-  test("Z AI and Zhipu are excluded even when the country is missing", () => {
-    const cnEndpoint = { baseUrl: "", keysUrl: "", websiteUrl: "" };
-    expect(isChinaOnly(provider({ id: "z-ai-zhipu-ai", name: "Z AI (Zhipu AI)", country: "", ...cnEndpoint }))).toBe(
-      true,
-    );
-    expect(isChinaOnly(provider({ id: "zhipu", name: "Zhipu", country: "", ...cnEndpoint }))).toBe(true);
-    expect(isChinaOnly(provider({ id: "bigmodel", name: "BigModel", country: "", ...cnEndpoint }))).toBe(true);
-    expect(isChinaOnly(provider({ id: "modelscope", name: "ModelScope", country: "", ...cnEndpoint }))).toBe(true);
-    expect(isChinaOnly(provider({ id: "siliconflow", name: "SiliconFlow", country: "", ...cnEndpoint }))).toBe(true);
+  test("a CN country code or vendor name alone never excludes", () => {
+    const international = {
+      baseUrl: "https://api.z.ai/api/paas/v4",
+      keysUrl: "https://z.ai/manage-apikey/apikey-list",
+      websiteUrl: "https://z.ai",
+    };
+    expect(isChinaOnly(provider({ country: "CN", ...international }))).toBe(false);
+    expect(isChinaOnly(provider({ country: "CN" }))).toBe(false);
+    expect(isChinaOnly(provider({ country: "US" }))).toBe(false);
+    expect(
+      isChinaOnly(provider({ id: "z-ai-zhipu-ai", name: "Z AI (Zhipu AI)", country: "CN", ...international })),
+    ).toBe(false);
+    expect(
+      isChinaOnly(provider({ id: "siliconflow", name: "SiliconFlow", baseUrl: "https://api.siliconflow.com/v1" })),
+    ).toBe(false);
   });
 
-  test("a CN-tier vendor with an explicit international endpoint is kept", () => {
-    // ModelScope and SiliconFlow also serve outside China; only their
-    // mainland listings are dropped.
+  test("a provider with both a .cn and an international endpoint is kept", () => {
     expect(
       isChinaOnly(
         provider({
-          id: "modelscope",
-          name: "ModelScope",
-          country: "",
-          baseUrl: "https://api-inference.modelscope.example/v1",
-          keysUrl: "https://modelscope.example/token",
+          baseUrl: "https://api-inference.modelscope.cn/v1",
+          websiteUrl: "https://modelscope.example",
         }),
       ),
     ).toBe(false);
@@ -261,19 +268,71 @@ describe("fix 3: China-only providers are excluded", () => {
 
   test("notes about China-only access exclude a provider", () => {
     expect(isChinaOnly(provider({ notes: "Requires real-name verification." }))).toBe(true);
+    expect(isChinaOnly(provider({ notes: "Requires binding an account with real-name (ID) verification." }))).toBe(true);
     expect(isChinaOnly(provider({ notes: "China only, real-name verification needed." }))).toBe(true);
     expect(isChinaOnly(provider({ notes: "实名认证 required." }))).toBe(true);
     expect(isChinaOnly(provider({ notes: "A mainland China service." }))).toBe(true);
+    expect(isChinaOnly(provider({ notes: "Requires a Chinese phone number." }))).toBe(true);
   });
 
-  test("the real dataset drops Z AI, ModelScope and SiliconFlow", () => {
+  test("the real dataset drops ModelScope and SiliconFlow but keeps Z.ai remapped", () => {
     const merged = realMerged();
     const filtered = applyFilters(merged);
     const dropped = filtered.chinaOnly.map((item) => item.name).sort();
-    expect(dropped).toEqual(["ModelScope", "SiliconFlow", "Z AI (Zhipu AI)"]);
-    expect(filtered.kept.map((item) => item.id)).not.toContain("z-ai-zhipu-ai");
+    expect(dropped).toEqual(["ModelScope", "SiliconFlow"]);
     expect(filtered.kept.map((item) => item.id)).not.toContain("modelscope");
     expect(filtered.kept.map((item) => item.id)).not.toContain("siliconflow");
+
+    // The Z.ai listing was remapped onto the international platform and
+    // merged with the hub's own international entry.
+    const zai = filtered.kept.find((item) => item.id === "z-ai-zhipu-ai");
+    expect(zai).toBeDefined();
+    expect(zai?.baseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(zai?.keysUrl).toBe("https://z.ai/manage-apikey/apikey-list");
+    expect(zai?.websiteUrl).toBe("https://z.ai");
+    expect(zai?.sources).toEqual(["mnfst", "open-free-llm-api", "free-llm-api-hub"]);
+    expect(zai?.models).toContain("glm-4.7-flash");
+    expect(zai?.notes).toContain("international platform");
+  });
+});
+
+describe("fix 3b: the Z.ai remap", () => {
+  test("remaps a bigmodel.cn listing onto the international platform", () => {
+    const cn = provider({
+      id: "z-ai-zhipu-ai",
+      name: "Z AI (Zhipu AI)",
+      country: "CN",
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      keysUrl: "https://open.bigmodel.cn/usercenter/apikeys",
+      websiteUrl: "",
+      models: ["glm-4.7-flash"],
+    });
+    const [remapped] = applyInternationalRemaps([cn]);
+    expect(remapped.baseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(remapped.keysUrl).toBe("https://z.ai/manage-apikey/apikey-list");
+    expect(remapped.websiteUrl).toBe("https://z.ai");
+    expect(remapped.country).toBe("");
+    expect(remapped.models).toEqual(expect.arrayContaining(["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"]));
+    expect(remapped.notes).toContain("international platform");
+    expect(isChinaOnly(remapped)).toBe(false);
+  });
+
+  test("leaves a provider that already serves an international endpoint alone", () => {
+    const hubEntry = provider({
+      id: "zai-glm",
+      name: "Z.ai (Zhipu AI / GLM)",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+      keysUrl: "https://z.ai/manage-apikey/apikey-list",
+    });
+    const [unchanged] = applyInternationalRemaps([hubEntry]);
+    expect(unchanged.baseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(unchanged.notes).not.toContain("international platform");
+  });
+
+  test("never remaps a non-Z.ai provider", () => {
+    const other = provider({ name: "ModelScope", baseUrl: "https://api-inference.modelscope.cn/v1" });
+    const [unchanged] = applyInternationalRemaps([other]);
+    expect(unchanged.baseUrl).toBe("https://api-inference.modelscope.cn/v1");
   });
 });
 
@@ -327,6 +386,54 @@ describe("fix 4: card-required providers are excluded", () => {
       "Free usage on five open models with a GitHub sign-in, no credit card required " +
       "(the no-card free usage applies to GitHub sign-ins only; a Google sign-up needs a card on file).";
     expect(requiresCreditCard(provider({ notes }))).toBe(true);
+  });
+
+  test("a tristate card_required of true excludes, null does not", () => {
+    expect(requiresCreditCard(provider({ cardRequired: true }))).toBe(true);
+    expect(requiresCreditCard(provider({ cardRequired: false }))).toBe(false);
+    expect(requiresCreditCard(provider({ cardRequired: null }))).toBe(false);
+    // A "No" column does not override notes that say a card check happens.
+    expect(requiresCreditCard(provider({ cardRequired: false, notes: "Starts after a card check." }))).toBe(true);
+  });
+
+  test("an explicit no-card statement wins over an ambiguous card mention", () => {
+    // Gonka Broker: mnfst says "no credit card required", the hub's note
+    // mentions adding a card only for top-ups, and card_required is false.
+    expect(
+      requiresCreditCard(
+        provider({
+          cardRequired: false,
+          creditCard: "No",
+          notes:
+            'Permanent free tier, no credit card required; phone verification required. ' +
+            'The free-tier page says "No card at any step" (the home page summary mentions adding a card, which applies to top-ups).',
+        }),
+      ),
+    ).toBe(false);
+    // "No login or credit card is required" is a no-card phrase, not a requirement.
+    expect(
+      requiresCreditCard(
+        provider({ cardRequired: null, creditCard: "", notes: 'The FAQ says "No login or credit card is required for basic testing."' }),
+      ),
+    ).toBe(false);
+    expect(confirmCardRequired(provider({ cardRequired: null, creditCard: "", notes: 'No card at any step.' }))).toBe(false);
+  });
+
+  test("confirmCardRequired resolves the tristate from every signal", () => {
+    expect(confirmCardRequired(provider({ cardRequired: null, creditCard: "No" }))).toBe(false);
+    expect(confirmCardRequired(provider({ cardRequired: null, creditCard: "Yes" }))).toBe(true);
+    expect(confirmCardRequired(provider({ cardRequired: null, creditCard: "" }))).toBe(null);
+    expect(confirmCardRequired(provider({ cardRequired: null, notes: "Free tier, no credit card." }))).toBe(false);
+    expect(confirmCardRequired(provider({ cardRequired: null, notes: "Requires a credit card." }))).toBe(true);
+    expect(confirmCardRequired(provider({ cardRequired: false }))).toBe(false);
+    expect(confirmCardRequired(provider({ cardRequired: true }))).toBe(true);
+    expect(creditCardColumnValue("No")).toBe(false);
+    expect(creditCardColumnValue("Yes")).toBe(true);
+    expect(creditCardColumnValue("Phone verification")).toBe(false);
+    expect(creditCardColumnValue("Registration")).toBe(false);
+    expect(creditCardColumnValue("")).toBe(null);
+    expect(creditCardColumnValue("-")).toBe(null);
+    expect(creditCardColumnValue("Card required")).toBe(true);
   });
 
   test("the real dataset drops Aion Labs and AxForge but keeps the card-free providers", () => {
@@ -440,10 +547,10 @@ describe("the filters together", () => {
   test("keep the providers that are neither China-only, card-required nor unusable", () => {
     const merged = realMerged();
     const filtered = applyFilters(merged);
-    expect(merged.length).toBe(27);
-    expect(filtered.kept.length).toBe(19);
+    expect(merged.length).toBe(29);
+    expect(filtered.kept.length).toBe(22);
     expect(filtered.kept.length + filtered.chinaOnly.length + filtered.cardRequired.length + filtered.unusable.length).toBe(
-      27,
+      29,
     );
   });
 

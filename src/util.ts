@@ -111,6 +111,19 @@ export function safeExternalUrl(raw: string): string | null {
   }
 }
 
+/** Whether a value is a plain https URL with no credentials. */
+export function isHttpsUrl(raw: string): boolean {
+  return safeExternalUrl(raw) !== null;
+}
+
+/** The first value that is a plain https URL, or "". */
+export function firstHttpsUrl(...values: Array<string | undefined | null>): string {
+  for (const value of values) {
+    if (typeof value === "string" && isHttpsUrl(value)) return value;
+  }
+  return "";
+}
+
 export function originOf(url: string): string {
   if (!url) return "";
   try {

@@ -1,6 +1,12 @@
 import type { Provider } from "./types.ts";
+import { isHttpsUrl } from "./util.ts";
 
 export const IMPORT_SCHEME = "magpie://import";
+
+export interface ImportLinkOverrides {
+  id?: string;
+  name?: string;
+}
 
 /**
  * Builds the native Magpie import link for a provider.
@@ -15,8 +21,12 @@ export const IMPORT_SCHEME = "magpie://import";
  * (internal/provider AuthHeaders) — which is what these endpoints were
  * verified to need. A placeholder key such as "unused" would be sent as
  * "Bearer unused" and refused by them, so no key is ever added here.
+ *
+ * `keys=` is sent whenever no key is prefilled and the provider has a
+ * plain HTTPS key/docs page: Magpie's import dialog draws its "Get a key"
+ * link from it.
  */
-export function buildImportLink(provider: Provider): string {
+export function buildImportLink(provider: Provider, overrides: ImportLinkOverrides = {}): string {
   if (!provider.importable || !provider.baseUrl) {
     throw new Error(provider.importBlockedReason || "Provider cannot be imported");
   }
@@ -26,8 +36,8 @@ export function buildImportLink(provider: Provider): string {
     if (value) params.push([key, value]);
   };
 
-  add("name", provider.name.slice(0, 80));
-  add("id", provider.id);
+  add("name", (overrides.name || provider.name).slice(0, 80));
+  add("id", overrides.id || provider.id);
 
   // Magpie appends /chat/completions to the chat base URL, so a Gemini
   // native endpoint (/v1beta) belongs in its own parameter, while Gemini's
@@ -42,10 +52,16 @@ export function buildImportLink(provider: Provider): string {
     add("chat", provider.baseUrl);
   }
 
+  // Magpie accepts 200 models in an import link; a short, deduplicated
+  // list keeps the link and its dialog small. The live lists are far
+  // shorter, so this cap only guards a source that grows an enormous one.
   const models = provider.models.slice(0, 200);
   if (models.length) add("models", models.join(","));
   add("website", provider.websiteUrl);
-  add("keys", provider.keysUrl);
+  // No key= is prefilled by this page, so the dialog needs the key page.
+  // Only a plain HTTPS page is sent: Magpie refuses anything else and the
+  // card's Get Key button uses the same URL.
+  if (isHttpsUrl(provider.keysUrl)) add("keys", provider.keysUrl);
   // Magpie downloads the picture once, after the user confirms the import,
   // and keeps it beside the provider.
   add("icon", provider.iconUrl);

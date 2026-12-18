@@ -31,10 +31,21 @@ describe("package manifest", () => {
     expect(icon).toContain("<svg");
     expect(icon).toContain("Free APIs");
 
-    for (const entry of ["index.ts", "serve.ts", "src/", "page/", "ui/", "README.md"]) {
+    for (const entry of ["index.ts", "serve.ts", "src/", "data/", "page/", "ui/", "README.md"]) {
       expect(pkg.files).toContain(entry);
     }
     expect(pkg.dependencies).toBeUndefined();
+  });
+
+  test("ships the curated providers file", () => {
+    expect(exists("data/extra-providers.json")).toBe(true);
+    const extras = JSON.parse(read("data/extra-providers.json")) as Array<{ id?: string; baseUrl?: string }>;
+    expect(Array.isArray(extras)).toBe(true);
+    expect(extras.length).toBeGreaterThan(0);
+    for (const entry of extras) {
+      expect(typeof entry.id).toBe("string");
+      expect(entry.baseUrl).toMatch(/^https:\/\//);
+    }
   });
 
   test("index.ts exports only the OpenCode v1 host object", async () => {

@@ -301,6 +301,17 @@ h1 {
   font-variant-numeric: tabular-nums;
 }
 
+.detection-note {
+  margin: -4px 0 12px;
+  color: var(--fa-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.detection-note[hidden] {
+  display: none;
+}
+
 .content {
   min-height: 120px;
 }
@@ -439,6 +450,21 @@ h1 {
 .badge-added {
   background: var(--fa-accent-soft);
   color: var(--fa-accent);
+}
+
+.badge-card {
+  background: var(--fa-faint-soft, rgba(100, 116, 139, 0.14));
+  color: var(--fa-faint);
+}
+
+.badge-phone {
+  background: rgba(217, 119, 6, 0.12);
+  color: #d97706;
+}
+
+.badge-trial {
+  background: rgba(124, 58, 237, 0.12);
+  color: #7c3aed;
 }
 
 .source-tags {
@@ -624,6 +650,24 @@ h1 {
   color: var(--fa-faint);
   font-size: 11px;
   line-height: 1.35;
+}
+
+.added-state {
+  cursor: default;
+  pointer-events: none;
+  color: var(--fa-muted);
+}
+
+.added-note {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--fa-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.model-provider-row .added-note {
+  max-width: 320px;
 }
 
 .state-card {

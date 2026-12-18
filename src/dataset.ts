@@ -1,17 +1,21 @@
-import type { OpenFreellmReadme, OpenFreellmStatus, Provider, Snapshot, SourceState } from "./types.ts";
+import type { HubData, OpenFreellmReadme, OpenFreellmStatus, Provider, Snapshot, SourceState } from "./types.ts";
 import {
   DEFAULT_TIMEOUT_MS,
   SOURCE_URLS,
   fetchText,
+  normalizeHub,
   normalizeMnfst,
   normalizeOpenFreellm,
+  parseHubData,
   parseMnfstData,
   parseMnfstReadme,
   parseOpenFreellmReadme,
   parseOpenFreellmStatus,
 } from "./sources.ts";
+import { EXTRA_PROVIDERS_PATH, loadExtraProviders } from "./extra.ts";
 import { mergeProviders } from "./merge.ts";
 import { applyFilters } from "./filters.ts";
+import { applyInternationalRemaps } from "./remap.ts";
 import { errorMessage } from "./util.ts";
 
 export const DEFAULT_TTL_MS = 60 * 60 * 1000;
@@ -21,6 +25,8 @@ export interface SourceUrls {
   mnfstReadme: string;
   openStatus: string;
   openReadme: string;
+  hub: string;
+  hubFallback: string;
 }
 
 export interface DatasetStoreOptions {
@@ -29,6 +35,8 @@ export interface DatasetStoreOptions {
   timeoutMs?: number;
   now?: () => number;
   urls?: Partial<SourceUrls>;
+  /** Where the curated providers file lives; overridable for tests. */
+  extraPath?: string;
 }
 
 export class DatasetStore {
@@ -37,6 +45,7 @@ export class DatasetStore {
   private readonly timeoutMs: number;
   private readonly now: () => number;
   private readonly urls: SourceUrls;
+  private readonly extraPath: string;
   private cache: Snapshot | null = null;
   private inflight: Promise<Snapshot> | null = null;
 
@@ -45,11 +54,14 @@ export class DatasetStore {
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
+    this.extraPath = options.extraPath ?? EXTRA_PROVIDERS_PATH;
     this.urls = {
       mnfst: options.urls?.mnfst ?? SOURCE_URLS.mnfst,
       mnfstReadme: options.urls?.mnfstReadme ?? SOURCE_URLS.mnfstReadme,
       openStatus: options.urls?.openStatus ?? SOURCE_URLS.openStatus,
       openReadme: options.urls?.openReadme ?? SOURCE_URLS.openReadme,
+      hub: options.urls?.hub ?? SOURCE_URLS.hub,
+      hubFallback: options.urls?.hubFallback ?? SOURCE_URLS.hubFallback,
     };
   }
 
@@ -80,16 +92,20 @@ export class DatasetStore {
     const urls = this.urls;
     const fetchOptions = { timeoutMs: this.timeoutMs, fetchImpl: this.fetchImpl };
 
-    // Both repositories are fetched in parallel. Each needs its public
+    // All three repositories are fetched in parallel. Each needs its public
     // files: mnfst's data.json plus its README (which lists the
-    // OpenAI-compatible base URLs), and open-free-llm-api's status.json
-    // plus its README.
-    const [mnfstResult, mnfstReadmeResult, openStatusResult, openReadmeResult] = await Promise.allSettled([
-      fetchText(urls.mnfst, fetchOptions),
-      fetchText(urls.mnfstReadme, fetchOptions),
-      fetchText(urls.openStatus, fetchOptions),
-      fetchText(urls.openReadme, fetchOptions),
-    ]);
+    // OpenAI-compatible base URLs), open-free-llm-api's status.json plus
+    // its README, and free-llm-api-hub's providers.json (with its GitHub
+    // fallback, tried only when the primary URL fails).
+    const [mnfstResult, mnfstReadmeResult, openStatusResult, openReadmeResult, hubResult, hubFallbackResult] =
+      await Promise.allSettled([
+        fetchText(urls.mnfst, fetchOptions),
+        fetchText(urls.mnfstReadme, fetchOptions),
+        fetchText(urls.openStatus, fetchOptions),
+        fetchText(urls.openReadme, fetchOptions),
+        fetchText(urls.hub, fetchOptions),
+        fetchText(urls.hubFallback, fetchOptions),
+      ]);
 
     const warnings: string[] = [];
 
@@ -182,7 +198,65 @@ export class DatasetStore {
       ...(openOk ? {} : { error: openError }),
     };
 
-    const merged = mergeProviders(mnfstProviders, openProviders);
+    // free-llm-api-hub: the published API first, its GitHub fallback only
+    // when that fails. Either one alone is enough.
+    let hubData: HubData | null = null;
+    let hubError = "";
+    if (hubResult.status === "fulfilled") {
+      try {
+        hubData = parseHubData(hubResult.value);
+      } catch (error) {
+        hubError = errorMessage(error);
+      }
+    } else {
+      hubError = errorMessage(hubResult.reason);
+    }
+    if (!hubData && hubFallbackResult.status === "fulfilled") {
+      try {
+        hubData = parseHubData(hubFallbackResult.value);
+        hubError = "";
+      } catch (error) {
+        hubError = hubError ? `${hubError}; fallback: ${errorMessage(error)}` : errorMessage(error);
+      }
+    } else if (!hubData && hubFallbackResult.status === "rejected" && !hubError) {
+      hubError = errorMessage(hubFallbackResult.reason);
+    }
+
+    let hubProviders: Provider[] = [];
+    let hubOk = false;
+    if (hubData) {
+      try {
+        hubProviders = normalizeHub(hubData);
+        hubOk = true;
+      } catch (error) {
+        hubError = errorMessage(error);
+      }
+    }
+    const hubState: SourceState = {
+      ok: hubOk,
+      url: urls.hub,
+      count: hubProviders.length,
+      ...(hubData?.generated ? { updatedAt: hubData.generated } : {}),
+      ...(hubOk ? {} : { error: hubError || "unavailable" }),
+    };
+    if (!hubOk) {
+      warnings.push(`free-llm-api-hub could not be loaded: ${hubState.error}`);
+    }
+
+    // The curated local file is merged first so its manual notes and
+    // endpoints win over what the live sources say about the same provider.
+    // The international remaps run per group before the merge, so a
+    // remapped card (Z.ai's bigmodel.cn listing becoming api.z.ai) dedupes
+    // with the international entry the hub already lists.
+    const extra = loadExtraProviders(this.extraPath);
+    if (extra.error) warnings.push(extra.error);
+
+    const merged = mergeProviders(
+      applyInternationalRemaps(extra.providers),
+      applyInternationalRemaps(mnfstProviders),
+      applyInternationalRemaps(openProviders),
+      applyInternationalRemaps(hubProviders),
+    );
     // Providers that are mainland-China-only, that need a payment card for
     // their free tier, or that have nothing actionable at all (no endpoint
     // to add and no page to open) are left out of the list the page shows.
@@ -196,7 +270,7 @@ export class DatasetStore {
       stale: false,
       fromCache: false,
       warnings,
-      sources: { mnfst: mnfstState, openfreellm: openState },
+      sources: { mnfst: mnfstState, openfreellm: openState, hub: hubState },
       filtered: {
         chinaOnly: filtered.chinaOnly.map((provider) => provider.name),
         cardRequired: filtered.cardRequired.map((provider) => provider.name),
@@ -204,7 +278,7 @@ export class DatasetStore {
       },
     };
 
-    if (!mnfstState.ok && !openState.ok) {
+    if (!mnfstState.ok && !openState.ok && !hubState.ok) {
       if (this.cache) {
         const cachedAt = new Date(this.cache.fetchedAt).toISOString();
         return {

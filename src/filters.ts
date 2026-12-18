@@ -8,58 +8,25 @@ import type { Provider } from "./types.ts";
  */
 
 // ---------------------------------------------------------------------------
-// China-only providers
+// Mainland-China-only providers
 // ---------------------------------------------------------------------------
 
 /** Hosts under these suffixes serve mainland China only. */
 const CN_DOMAIN_SUFFIXES = [".cn", ".com.cn", ".net.cn", ".org.cn", ".gov.cn"];
 
 /**
- * Provider names whose free tier is a mainland-China tier.
- *
- * These are excluded whatever their endpoints are: the free GLM API and
- * the CN platforms behind them are the mainland tier, and a listing that
- * also names an international endpoint is a different provider.
+ * What a vendor is called is not what it serves: Z.ai (Zhipu), SiliconFlow
+ * and the rest of the China-founded vendors all run international platforms
+ * that work with a global login, so nothing is excluded by name. Whether an
+ * entry is the mainland tier is decided by its endpoints and its notes.
  */
-const CN_ALWAYS_NAME_PATTERNS: RegExp[] = [
-  /^z ?ai\b/i,
-  /^zhipu\b/i,
-  /^bigmodel\b/i,
-];
-
-/**
- * The same for the CN platforms that also have an international tier
- * (ModelScope, SiliconFlow and the rest): these are excluded unless the
- * listing names an international, non-CN endpoint.
- */
-const CN_CONDITIONAL_NAME_PATTERNS: RegExp[] = [
-  /^modelscope\b/i,
-  /^siliconflow\b/i,
-  /^silicon ?cloud\b/i,
-  /^volc?engine\b/i,
-  /^volces\b/i,
-  /^dashscope\b/i,
-  /^bailian\b/i,
-  /^hunyuan\b/i,
-  /^qwen\b/i,
-  /^ernie\b/i,
-  /^baichuan\b/i,
-  /^qianfan\b/i,
-  /^wenxin\b/i,
-  /^tongyi\b/i,
-  /^minimax\b/i,
-  /^stepfun\b/i,
-  /^kimi\b/i,
-  /^moonshot\b/i,
-];
-
-/** Notes that say the provider cannot be used from outside mainland China. */
 const CN_ONLY_NOTE_PATTERNS: RegExp[] = [
   /china[-\s]only/i,
   /only\s+(?:available|accessible|usable)\s+in\s+china/i,
   /mainland\s+china/i,
   /chinese\s+phone(?:\s+number)?/i,
-  /real[-\s]name\s+verification/i,
+  /real[-\s]name\s+(?:\(ID\)\s+)?verification/i,
+  /real[-\s]name[-\s]verified/i,
   /实名认证/,
   /中文实名/,
 ];
@@ -79,45 +46,24 @@ export function isChinaDomain(url: string): boolean {
   return CN_DOMAIN_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix));
 }
 
-function matchesAny(names: string[], patterns: RegExp[]): boolean {
-  for (const name of names) {
-    const value = String(name || "").trim();
-    if (!value) continue;
-    for (const pattern of patterns) {
-      if (pattern.test(value)) return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Whether a provider is a mainland-China-only entry.
  *
- * A provider named like a China-only vendor but serving an international
- * endpoint (a non-CN host) is kept for the conditional list: the name is
- * not the point, the endpoint is. Z AI and Zhipu are excluded either way,
- * since their free GLM API is the mainland tier.
+ * An entry is the mainland tier when every endpoint it lists sits on a
+ * `.cn` domain (no usable international equivalent), or when its notes say
+ * the access is China-only, needs a Chinese phone number, or a China
+ * real-name/ID verification. A provider that also names an international,
+ * non-CN endpoint stays visible, whatever its country code or vendor name.
  */
 export function isChinaOnly(provider: Provider): boolean {
-  if (provider.country && provider.country.trim().toUpperCase() === "CN") return true;
-
-  const urls = [provider.baseUrl, provider.keysUrl, provider.websiteUrl];
-  if (urls.some((url) => isChinaDomain(url))) return true;
-
-  const names = [provider.name, provider.id, ...(provider.aliases || [])];
-  if (matchesAny(names, CN_ALWAYS_NAME_PATTERNS)) return true;
-
-  if (matchesAny(names, CN_CONDITIONAL_NAME_PATTERNS)) {
-    const international = urls.some((url) => {
-      const host = hostOf(url);
-      return Boolean(host) && !isChinaDomain(url);
-    });
-    // No endpoint at all is not an international one: the vendor is CN-only.
-    if (!international) return true;
-  }
-
   const notes = `${provider.notes} ${provider.rateLimits}`;
-  return CN_ONLY_NOTE_PATTERNS.some((pattern) => pattern.test(notes));
+  if (CN_ONLY_NOTE_PATTERNS.some((pattern) => pattern.test(notes))) return true;
+
+  const urls = [provider.baseUrl, provider.keysUrl, provider.websiteUrl].filter(Boolean);
+  if (!urls.length) return false;
+  // Every endpoint on the card sits on a .cn domain: no usable
+  // international equivalent is listed, so the entry is the mainland tier.
+  return !urls.some((url) => Boolean(hostOf(url)) && !isChinaDomain(url));
 }
 
 // ---------------------------------------------------------------------------
@@ -127,25 +73,26 @@ export function isChinaOnly(provider: Provider): boolean {
 /** Values of the sources' "Credit Card?" column that mean a card is needed. */
 const CARD_REQUIRED_VALUES = /^(?:yes|required|card required|payment required|💳|y)$/i;
 
-/** Notes that say a card has to be added or verified. */
-const CARD_REQUIRED_NOTE_PATTERNS: RegExp[] = [
-  /requires?\s+(?:verifying|adding)\s+a\s+(?:payment|credit|debit)\s+card/i,
-  /verifying\s+a\s+(?:payment|credit|debit)\s+card/i,
-  /(?:payment|credit|debit)\s+card(?:\s+is)?\s+required/i,
-  /requires?\s+a\s+(?:payment|credit|debit)\s+card/i,
-  /requires?\s+an?\s+credit\s+card/i,
-  /card\s+check/i,
-  /card\s+on\s+file/i,
-  /add\s+a\s+card/i,
-  /adding\s+a\s+card/i,
-  /billing\s+(?:is\s+)?required/i,
-  /debit\s+card/i,
-  /payment\s+method\s+required/i,
-];
+/** Values of the column that say no card is needed, cleanly. */
+const CARD_NOT_REQUIRED_VALUES = /^(?:no|registration|email|phone(?:\s+verification)?|github|google)$/i;
+
+/**
+ * Whether a provider's tristate "Credit Card?" column says a card is
+ * needed. Yes-like values answer true, No-like ones false, anything else
+ * (empty, "-", "Unconfirmed") null: the sources do not say.
+ */
+export function creditCardColumnValue(raw: string | undefined | null): boolean | null {
+  const column = String(raw ?? "").trim();
+  if (!column || column === "-" || /^n\/a$/i.test(column)) return null;
+  if (CARD_REQUIRED_VALUES.test(column)) return true;
+  if (CARD_NOT_REQUIRED_VALUES.test(column)) return false;
+  return null;
+}
 
 /** Notes that say no card is needed; they win over the phrases above. */
 const NO_CARD_PATTERNS: RegExp[] = [
-  /\bno\s+credit\s+card\b/i,
+  /\bno\s+(?:\w+\s+or\s+)?credit\s+card\b/i,
+  /\bno\s+card\b/i,
   /\bno\s+card\s+required\b/i,
   /\bwithout\s+(?:a\s+)?credit\s+card\b/i,
   /\bwithout\s+(?:a\s+)?payment\s+card\b/i,
@@ -154,6 +101,29 @@ const NO_CARD_PATTERNS: RegExp[] = [
   /\bnever\s+charged\b/i,
   /\bno[-\s]card\s+free\s+usage\b/i,
 ];
+
+/**
+ * Notes that name a card requirement outright. Used on their own when a
+ * source already said no card is needed, so an ambiguous mention ("the
+ * summary mentions adding a card, which applies to top-ups") cannot
+ * override the source's verified no-card statement.
+ */
+const STRONG_CARD_NOTE_PATTERNS: RegExp[] = [
+  /requires?\s+(?:verifying|adding)\s+a\s+(?:payment|credit|debit)\s+card/i,
+  /verifying\s+a\s+(?:payment|credit|debit)\s+card/i,
+  /(?:payment|credit|debit)\s+card(?:\s+is)?\s+required/i,
+  /requires?\s+a\s+(?:payment|credit|debit)\s+card/i,
+  /requires?\s+an?\s+credit\s+card/i,
+  /card\s+check/i,
+  /card\s+on\s+file/i,
+  /need(?:s)?\s+to\s+add\s+a\s+card/i,
+  /billing\s+(?:is\s+)?required/i,
+  /debit\s+card/i,
+  /payment\s+method\s+required/i,
+];
+
+/** Weaker mentions that only count when no source said "no card". */
+const WEAK_CARD_NOTE_PATTERNS: RegExp[] = [/add\s+a\s+card/i, /adding\s+a\s+card/i];
 
 /**
  * Strips the phrases that say no card is needed, so a note such as
@@ -168,12 +138,63 @@ function withoutNegations(text: string): string {
   return out;
 }
 
+/**
+ * Whether the notes name a card requirement. The no-card phrases are
+ * stripped first, so "no credit card: ... a Google sign-up needs a card on
+ * file" still reads as a requirement. When a source already said no card
+ * is needed (the tristate or the column), only the outright requirement
+ * phrases count — an ambiguous mention cannot override the source.
+ */
+function notesSayCard(provider: Provider): boolean {
+  const text = `${provider.notes} ${provider.rateLimits}`;
+  const column = String(provider.creditCard || "").trim();
+  const explicitNoCard =
+    provider.cardRequired === false || (Boolean(column) && CARD_NOT_REQUIRED_VALUES.test(column));
+  const patterns = explicitNoCard ? STRONG_CARD_NOTE_PATTERNS : [...STRONG_CARD_NOTE_PATTERNS, ...WEAK_CARD_NOTE_PATTERNS];
+  const stripped = withoutNegations(text);
+  return patterns.some((pattern) => pattern.test(stripped));
+}
+
 export function requiresCreditCard(provider: Provider): boolean {
+  if (provider.cardRequired === true) return true;
+
   const column = String(provider.creditCard || "").trim();
   if (column && CARD_REQUIRED_VALUES.test(column)) return true;
 
-  const notes = withoutNegations(`${provider.notes} ${provider.rateLimits}`);
-  return CARD_REQUIRED_NOTE_PATTERNS.some((pattern) => pattern.test(notes));
+  // The notes are checked whatever the column or the tristate says: the
+  // sources disagree sometimes (a "No" column beside a "card check" note),
+  // and a card check always excludes.
+  return notesSayCard(provider);
+}
+
+/**
+ * Resolves a provider's card requirement to true, false or null from every
+ * signal the sources give: the tristate flag, the "Credit Card?" column,
+ * and the notes (where the no-card phrases win first). Null means the
+ * sources genuinely do not say — the page then shows a "Card?" badge
+ * instead of guessing.
+ */
+export function confirmCardRequired(provider: Provider): boolean | null {
+  if (provider.cardRequired === true) return true;
+
+  const column = String(provider.creditCard || "").trim();
+  if (column && CARD_REQUIRED_VALUES.test(column)) return true;
+  if (notesSayCard(provider)) return true;
+
+  // A definite "No" anywhere is a clean no.
+  if (provider.cardRequired === false) return false;
+  if (column && CARD_NOT_REQUIRED_VALUES.test(column)) return false;
+  if (NO_CARD_PATTERNS.some((pattern) => pattern.test(`${provider.notes} ${provider.rateLimits}`))) return false;
+  return null;
+}
+
+/**
+ * Whether the card requirement is merely unconfirmed: the sources do not
+ * say either way, and their notes do not mention a card. Such a provider
+ * stays visible with a subtle "Card?" badge instead of being hidden.
+ */
+export function cardUnconfirmed(provider: Provider): boolean {
+  return confirmCardRequired(provider) === null;
 }
 
 // ---------------------------------------------------------------------------
