@@ -83,6 +83,12 @@ const BRAND_DOMAIN_OVERRIDES: Record<string, string> = {
   "xkiro.com": "xkiro.com",
   "api.siliconflow.com": "siliconflow.com",
   "cloud.siliconflow.com": "siliconflow.com",
+  // The Free-LLM catalog lists a docs or a subdomain host as several
+  // providers' page; the mark lives on the brand's own domain.
+  "developer.amd.com": "amd.com",
+  "inference.dahl.global": "dahl.global",
+  "zro.moonmath.ai": "moonmath.ai",
+  "ai-gateway.kilo.ai": "kilo.ai",
 };
 
 function hostOf(url: string): string {

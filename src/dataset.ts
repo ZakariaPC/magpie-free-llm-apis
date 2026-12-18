@@ -1,11 +1,21 @@
-import type { HubData, OpenFreellmReadme, OpenFreellmStatus, Provider, Snapshot, SourceState } from "./types.ts";
+import type {
+  FreeLlmData,
+  HubData,
+  OpenFreellmReadme,
+  OpenFreellmStatus,
+  Provider,
+  Snapshot,
+  SourceState,
+} from "./types.ts";
 import {
   DEFAULT_TIMEOUT_MS,
   SOURCE_URLS,
   fetchText,
+  normalizeFreeLlm,
   normalizeHub,
   normalizeMnfst,
   normalizeOpenFreellm,
+  parseFreeLlmData,
   parseHubData,
   parseMnfstData,
   parseMnfstReadme,
@@ -20,6 +30,38 @@ import { errorMessage } from "./util.ts";
 
 export const DEFAULT_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * Reads a source that has a fallback URL: the primary answer is used when
+ * it parses, the fallback's only when the primary failed or did not parse.
+ * The error names both when neither worked.
+ */
+function readWithFallback<T>(
+  primary: PromiseSettledResult<string>,
+  fallback: PromiseSettledResult<string>,
+  parse: (raw: string) => T,
+): { data: T | null; error: string } {
+  let data: T | null = null;
+  let error = "";
+  if (primary.status === "fulfilled") {
+    try {
+      data = parse(primary.value);
+    } catch (cause) {
+      error = errorMessage(cause);
+    }
+  } else {
+    error = errorMessage(primary.reason);
+  }
+  if (data) return { data, error: "" };
+  if (fallback.status === "fulfilled") {
+    try {
+      return { data: parse(fallback.value), error: "" };
+    } catch (cause) {
+      return { data: null, error: error ? `${error}; fallback: ${errorMessage(cause)}` : errorMessage(cause) };
+    }
+  }
+  return { data: null, error: error || errorMessage(fallback.reason) };
+}
+
 export interface SourceUrls {
   mnfst: string;
   mnfstReadme: string;
@@ -27,6 +69,8 @@ export interface SourceUrls {
   openReadme: string;
   hub: string;
   hubFallback: string;
+  freellm: string;
+  freellmFallback: string;
 }
 
 export interface DatasetStoreOptions {
@@ -62,6 +106,8 @@ export class DatasetStore {
       openReadme: options.urls?.openReadme ?? SOURCE_URLS.openReadme,
       hub: options.urls?.hub ?? SOURCE_URLS.hub,
       hubFallback: options.urls?.hubFallback ?? SOURCE_URLS.hubFallback,
+      freellm: options.urls?.freellm ?? SOURCE_URLS.freellm,
+      freellmFallback: options.urls?.freellmFallback ?? SOURCE_URLS.freellmFallback,
     };
   }
 
@@ -92,20 +138,31 @@ export class DatasetStore {
     const urls = this.urls;
     const fetchOptions = { timeoutMs: this.timeoutMs, fetchImpl: this.fetchImpl };
 
-    // All three repositories are fetched in parallel. Each needs its public
+    // The four repositories are fetched in parallel. Each needs its public
     // files: mnfst's data.json plus its README (which lists the
     // OpenAI-compatible base URLs), open-free-llm-api's status.json plus
-    // its README, and free-llm-api-hub's providers.json (with its GitHub
-    // fallback, tried only when the primary URL fails).
-    const [mnfstResult, mnfstReadmeResult, openStatusResult, openReadmeResult, hubResult, hubFallbackResult] =
-      await Promise.allSettled([
-        fetchText(urls.mnfst, fetchOptions),
-        fetchText(urls.mnfstReadme, fetchOptions),
-        fetchText(urls.openStatus, fetchOptions),
-        fetchText(urls.openReadme, fetchOptions),
-        fetchText(urls.hub, fetchOptions),
-        fetchText(urls.hubFallback, fetchOptions),
-      ]);
+    // its README, free-llm-api-hub's providers.json, and Free-LLM's
+    // catalog.json (each with its GitHub fallback, tried only when the
+    // primary URL fails).
+    const [
+      mnfstResult,
+      mnfstReadmeResult,
+      openStatusResult,
+      openReadmeResult,
+      hubResult,
+      hubFallbackResult,
+      freellmResult,
+      freellmFallbackResult,
+    ] = await Promise.allSettled([
+      fetchText(urls.mnfst, fetchOptions),
+      fetchText(urls.mnfstReadme, fetchOptions),
+      fetchText(urls.openStatus, fetchOptions),
+      fetchText(urls.openReadme, fetchOptions),
+      fetchText(urls.hub, fetchOptions),
+      fetchText(urls.hubFallback, fetchOptions),
+      fetchText(urls.freellm, fetchOptions),
+      fetchText(urls.freellmFallback, fetchOptions),
+    ]);
 
     const warnings: string[] = [];
 
@@ -200,27 +257,9 @@ export class DatasetStore {
 
     // free-llm-api-hub: the published API first, its GitHub fallback only
     // when that fails. Either one alone is enough.
-    let hubData: HubData | null = null;
-    let hubError = "";
-    if (hubResult.status === "fulfilled") {
-      try {
-        hubData = parseHubData(hubResult.value);
-      } catch (error) {
-        hubError = errorMessage(error);
-      }
-    } else {
-      hubError = errorMessage(hubResult.reason);
-    }
-    if (!hubData && hubFallbackResult.status === "fulfilled") {
-      try {
-        hubData = parseHubData(hubFallbackResult.value);
-        hubError = "";
-      } catch (error) {
-        hubError = hubError ? `${hubError}; fallback: ${errorMessage(error)}` : errorMessage(error);
-      }
-    } else if (!hubData && hubFallbackResult.status === "rejected" && !hubError) {
-      hubError = errorMessage(hubFallbackResult.reason);
-    }
+    const hub = readWithFallback(hubResult, hubFallbackResult, parseHubData);
+    let hubData: HubData | null = hub.data;
+    let hubError = hub.error;
 
     let hubProviders: Provider[] = [];
     let hubOk = false;
@@ -243,6 +282,33 @@ export class DatasetStore {
       warnings.push(`free-llm-api-hub could not be loaded: ${hubState.error}`);
     }
 
+    // Free-LLM: the live catalog first, its CDN copy only when that fails.
+    const freellm = readWithFallback(freellmResult, freellmFallbackResult, parseFreeLlmData);
+    let freellmData: FreeLlmData | null = freellm.data;
+    let freellmError = freellm.error;
+
+    let freellmProviders: Provider[] = [];
+    let freellmOk = false;
+    if (freellmData) {
+      try {
+        freellmProviders = normalizeFreeLlm(freellmData);
+        freellmOk = true;
+      } catch (error) {
+        freellmError = errorMessage(error);
+      }
+    }
+    const freellmUpdatedAt = freellmData?.updatedAt || freellmData?.generated || "";
+    const freellmState: SourceState = {
+      ok: freellmOk,
+      url: urls.freellm,
+      count: freellmProviders.length,
+      ...(freellmUpdatedAt ? { updatedAt: freellmUpdatedAt } : {}),
+      ...(freellmOk ? {} : { error: freellmError || "unavailable" }),
+    };
+    if (!freellmOk) {
+      warnings.push(`Free-LLM could not be loaded: ${freellmState.error}`);
+    }
+
     // The curated local file is merged first so its manual notes and
     // endpoints win over what the live sources say about the same provider.
     // The international remaps run per group before the merge, so a
@@ -251,16 +317,27 @@ export class DatasetStore {
     const extra = loadExtraProviders(this.extraPath);
     if (extra.error) warnings.push(extra.error);
 
-    const merged = mergeProviders(
+    const listed = mergeProviders(
       applyInternationalRemaps(extra.providers),
       applyInternationalRemaps(mnfstProviders),
       applyInternationalRemaps(openProviders),
       applyInternationalRemaps(hubProviders),
     );
+    // Free-LLM is merged in a second pass, so that what it adds to a
+    // provider another list already covers stays additive. Its sign-up
+    // flags describe the listing it read — sometimes the mainland one — so
+    // they only apply to a provider it introduces itself: a card that
+    // existed keeps its own phone flag.
+    const listedPhone = new Map(listed.map((provider) => [provider.id, provider.phoneRequired]));
+    const merged = mergeProviders(listed, applyInternationalRemaps(freellmProviders));
+    for (const provider of merged) {
+      if (listedPhone.has(provider.id)) provider.phoneRequired = listedPhone.get(provider.id) ?? null;
+    }
     // Providers that are mainland-China-only, that need a payment card for
-    // their free tier, or that have nothing actionable at all (no endpoint
-    // to add and no page to open) are left out of the list the page shows.
-    const filtered = applyFilters(merged);
+    // their free tier, whose free tier no longer exists, or that have
+    // nothing actionable at all (no endpoint to add and no page to open)
+    // are left out of the list the page shows.
+    const filtered = applyFilters(merged, this.now());
     const providers = filtered.kept;
     const finishedAt = this.now();
     const snapshot: Snapshot = {
@@ -270,15 +347,17 @@ export class DatasetStore {
       stale: false,
       fromCache: false,
       warnings,
-      sources: { mnfst: mnfstState, openfreellm: openState, hub: hubState },
+      sources: { mnfst: mnfstState, openfreellm: openState, hub: hubState, freellm: freellmState },
       filtered: {
         chinaOnly: filtered.chinaOnly.map((provider) => provider.name),
         cardRequired: filtered.cardRequired.map((provider) => provider.name),
         unusable: filtered.unusable.map((provider) => provider.name),
+        retired: filtered.retired.map((provider) => provider.name),
       },
+      excluded: filtered.excluded,
     };
 
-    if (!mnfstState.ok && !openState.ok && !hubState.ok) {
+    if (!mnfstState.ok && !openState.ok && !hubState.ok && !freellmState.ok) {
       if (this.cache) {
         const cachedAt = new Date(this.cache.fetchedAt).toISOString();
         return {

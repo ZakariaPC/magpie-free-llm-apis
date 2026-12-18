@@ -65,6 +65,7 @@ function provider(overrides: Partial<Provider> = {}): Provider {
     cardRequired: null,
     phoneRequired: null,
     category: "ongoing",
+    endsOn: "",
     ...overrides,
   };
 }
@@ -447,7 +448,7 @@ describe("fix 4: card-required providers are excluded", () => {
     expect(keptIds).not.toContain("aion-labs");
     expect(keptIds).not.toContain("axforge");
 
-    for (const id of ["groq", "openrouter", "nvidia-nim", "cohere", "google-gemini", "mistral-ai"]) {
+    for (const id of ["groq", "openrouter", "nvidia-nim", "cohere", "google-gemini"]) {
       expect(keptIds).toContain(id);
     }
   });
@@ -544,14 +545,30 @@ describe("fix 6: verified keyless detection", () => {
 // ---------------------------------------------------------------------------
 
 describe("the filters together", () => {
-  test("keep the providers that are neither China-only, card-required nor unusable", () => {
+  test("keep the providers that are neither China-only, card-required, retired nor unusable", () => {
     const merged = realMerged();
     const filtered = applyFilters(merged);
     expect(merged.length).toBe(29);
-    expect(filtered.kept.length).toBe(22);
-    expect(filtered.kept.length + filtered.chinaOnly.length + filtered.cardRequired.length + filtered.unusable.length).toBe(
-      29,
-    );
+    expect(filtered.kept.length).toBe(16);
+    // The six free tiers the samples still describe, retired by a live check.
+    expect(filtered.retired.map((item) => item.name)).toEqual([
+      "Chutes.ai",
+      "Glhf.chat",
+      "Grok (xAI)",
+      "LLM7.io",
+      "Mistral AI",
+      "Ollama Cloud",
+    ]);
+    const total =
+      filtered.kept.length +
+      filtered.chinaOnly.length +
+      filtered.cardRequired.length +
+      filtered.unusable.length +
+      filtered.retired.length;
+    expect(total).toBe(29);
+    // Every provider left out is accounted for, with its rule and reason.
+    expect(filtered.excluded).toHaveLength(merged.length - filtered.kept.length);
+    expect(filtered.excluded.every((item) => item.reason.length > 0 && item.rule.length > 0)).toBe(true);
   });
 
   test("every kept provider has a usable import link", () => {

@@ -1,0 +1,27 @@
+[
+  {
+    "id": "needs-card",
+    "name": "Needs Card",
+    "baseUrl": "https://api.needs-card.example/v1",
+    "cardRequired": true
+  },
+  {
+    "id": "free-plan",
+    "name": "Free Plan",
+    "baseUrl": "https://api.free-plan.example/v1",
+    "cardRequired": false,
+    "phoneRequired": true
+  },
+  {
+    "id": "says-nothing",
+    "name": "Says Nothing",
+    "baseUrl": "https://api.says-nothing.example/v1"
+  },
+  {
+    "id": "garbage",
+    "name": "Garbage",
+    "baseUrl": "https://api.garbage.example/v1",
+    "cardRequired": "no",
+    "phoneRequired": 0
+  }
+]

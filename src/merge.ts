@@ -1,6 +1,7 @@
 import type { Provider, SourceName } from "./types.ts";
 import { iconUrl } from "./icons.ts";
 import { confirmCardRequired } from "./filters.ts";
+import { windDownFor } from "./verified.ts";
 import {
   baseUrlKey,
   domainKey,
@@ -27,6 +28,10 @@ const VERIFIED_KEYLESS_HOSTS = new Set([
   "api.kilo.ai",
   // OVHcloud AI Endpoints' free anonymous tier, 2 RPM per IP per model.
   "oai.endpoints.kepler.ai.cloud.ovh.net",
+  // GrexLabs answers its ":free" models to a caller with no credential at
+  // all (checked 2026-12-18 with a real completion); its other models
+  // need a key.
+  "www.grexlabs.in",
 ]);
 
 /**
@@ -120,6 +125,16 @@ export function finalizeProvider(input: Provider): Provider {
   // known.
   provider.cardRequired = confirmCardRequired(provider);
 
+  // A free tier with an announced end date keeps its place until then. The
+  // warning leads the notes (they are read from the top), and the page
+  // shows it on its own line as well; once the date passes, the filters
+  // retire the provider.
+  const windDown = windDownFor(provider.baseUrl);
+  if (windDown) {
+    provider.endsOn = windDown.endsOn;
+    provider.notes = withWindDownNote(provider.notes, windDown.note);
+  }
+
   let blockedReason = "";
   if (!provider.baseUrl) {
     blockedReason = "No public API base URL listed";
@@ -146,6 +161,13 @@ function cloneProvider(provider: Provider): Provider {
     modelDetails: provider.modelDetails.map((detail) => ({ ...detail })),
     protocols: [...provider.protocols],
   };
+}
+
+/** Puts the wind-down sentence first, once, whatever the sources' notes say. */
+function withWindDownNote(notes: string, note: string): string {
+  const rest = notes.trim();
+  if (rest.startsWith(note)) return rest;
+  return rest ? `${note} · ${rest}` : note;
 }
 function keyPageScore(url: string): number {
   try {

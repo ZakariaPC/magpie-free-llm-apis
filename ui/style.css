@@ -13,6 +13,10 @@
   --fa-green: var(--magpie-green, #16a34a);
   --fa-chip-bg: rgba(127, 127, 127, 0.1);
   --fa-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  /* For a free tier with an announced end date. */
+  --fa-warn: #b45309;
+  --fa-warn-soft: rgba(217, 119, 6, 0.12);
+  --fa-warn-line: rgba(217, 119, 6, 0.45);
   --fa-font: var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
   --fa-mono: var(--magpie-code, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
 }
@@ -31,6 +35,9 @@ html[data-theme="dark"] {
   --fa-green: var(--magpie-green, #4ade80);
   --fa-chip-bg: rgba(255, 255, 255, 0.08);
   --fa-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --fa-warn: #fbbf24;
+  --fa-warn-soft: rgba(251, 191, 36, 0.14);
+  --fa-warn-line: rgba(251, 191, 36, 0.5);
 }
 
 * {
@@ -467,6 +474,48 @@ h1 {
   color: #7c3aed;
 }
 
+.badge-expiring {
+  background: var(--fa-warn-soft);
+  color: var(--fa-warn);
+}
+
+/* A free tier with an announced end date: kept above the folded notes. */
+.ending-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--fa-warn-line);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--fa-warn-soft);
+  color: var(--fa-fg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.ending-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 0.5px;
+  border-radius: 50%;
+  background: var(--fa-warn);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ending-text {
+  min-width: 0;
+}
+
 .source-tags {
   display: flex;
   flex-wrap: wrap;
@@ -619,6 +668,18 @@ h1 {
   font-weight: 600;
   letter-spacing: -0.01em;
   overflow-wrap: anywhere;
+}
+
+/* In a model row the tags sit under the name, reading from the left. */
+.model-provider-info .source-tags {
+  justify-content: flex-start;
+  margin-top: 4px;
+}
+
+.model-provider-info .ending-note {
+  margin-top: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
 }
 
 /* Inside a model row the border already comes from the row itself. */

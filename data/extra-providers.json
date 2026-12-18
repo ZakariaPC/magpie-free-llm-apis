@@ -7,7 +7,51 @@
     "keysUrl": "https://xkiro.com/dashboard",
     "models": [],
     "requiresKey": true,
+    "cardRequired": false,
     "category": "ongoing",
-    "notes": "500K free tokens/day (doubles to 1M/day permanently after Telegram verification + 30M one-time bonus for 30 days). Create key in Dashboard -> API keys."
+    "notes": "500K free tokens/day, no card for the Free plan (doubles to 1M/day permanently after Telegram verification, plus a 30M one-time bonus to use within 30 days). Create key in Dashboard -> API keys. The separate $5 Telegram-verification credit promo ended Nov 22, 2026."
+  },
+  {
+    "id": "plugsky",
+    "name": "Plugsky",
+    "baseUrl": "https://api.plugsky.com/v1",
+    "websiteUrl": "https://plugsky.com",
+    "keysUrl": "https://plugsky.com/free-api-key",
+    "models": ["plugsky-micro", "plugsky-lite"],
+    "requiresKey": true,
+    "cardRequired": false,
+    "category": "ongoing",
+    "notes": "Free $0 plan, no card, 6-digit email verification (Dashboard -> API Keys -> New key; 2 API keys). Accounts from Nov 2, 2026: 100 RPD / 50K TPD, 30 RPM, 1 concurrent, 32K input / 2K output max. Older accounts keep 500 RPD / 250K TPD until migration. Best for light testing, not heavy agent loops."
+  },
+  {
+    "id": "ai-horde",
+    "name": "AI Horde",
+    "baseUrl": "https://oai.aihorde.net/v1",
+    "websiteUrl": "https://aihorde.net",
+    "keysUrl": "https://aihorde.net/register",
+    "requiresKey": true,
+    "cardRequired": false,
+    "category": "ongoing",
+    "notes": "Crowdsourced, volunteer-run inference behind an OpenAI-compatible front. A key value must be sent: paste the public anonymous key 0000000000, or a free key from aihorde.net (an account earns kudos for queue priority). Requests are queued and anonymous ones have the lowest priority."
+  },
+  {
+    "id": "grexlabs",
+    "name": "GrexLabs",
+    "baseUrl": "https://www.grexlabs.in/api/v1",
+    "keysUrl": "https://www.grexlabs.in/dashboard",
+    "requiresKey": false,
+    "cardRequired": false,
+    "category": "ongoing",
+    "notes": "Its models ending in :free answer a call with no key at all (verified 2026-12-18 with a real completion); auto:free routes to whichever free model is up. Other models need a key."
+  },
+  {
+    "id": "vlm-run",
+    "name": "VLM Run Gateway",
+    "baseUrl": "https://gateway.vlm.run/v1/openai",
+    "keysUrl": "https://app.vlm.run",
+    "requiresKey": true,
+    "cardRequired": false,
+    "category": "trial",
+    "notes": "Calls without credentials are limited to qwen/qwen3.5-0.8b (about 30 an hour per IP); the larger models answered that they need an organization with billing enabled. A free sign-up adds 100 credits (about $1)."
   }
 ]

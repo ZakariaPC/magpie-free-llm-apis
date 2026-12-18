@@ -64,10 +64,10 @@ describe("free-llm-api-hub parsing", () => {
 });
 
 describe("the curated local providers file", () => {
-  test("the real data/extra-providers.json seeds xKiro", () => {
+  test("the real data/extra-providers.json seeds xKiro, with its card question settled", () => {
     const { providers, error } = loadExtraProviders(EXTRA_PROVIDERS_PATH);
     expect(error).toBe("");
-    expect(providers.length).toBe(1);
+    expect(providers.map((provider) => provider.id)).toEqual(["xkiro", "plugsky", "ai-horde", "grexlabs", "vlm-run"]);
     const xkiro = providers[0];
     expect(xkiro.id).toBe("xkiro");
     expect(xkiro.name).toBe("xKiro");
@@ -79,6 +79,36 @@ describe("the curated local providers file", () => {
     expect(xkiro.category).toBe("ongoing");
     expect(xkiro.notes).toContain("500K free tokens/day");
     expect(xkiro.notes).toContain("Telegram verification");
+    expect(xkiro.notes).toContain("$5 Telegram-verification credit promo ended Nov 22, 2026");
+    // xKiro's deals page says "No card for the Free plan": the badge goes.
+    expect(xkiro.cardRequired).toBe(false);
+    expect(xkiro.creditCard).toBe("No");
+  });
+
+  test("Plugsky is seeded with its free plan, key page and the two free models", () => {
+    const { providers } = loadExtraProviders(EXTRA_PROVIDERS_PATH);
+    const plugsky = providers.find((provider) => provider.id === "plugsky");
+    expect(plugsky?.name).toBe("Plugsky");
+    expect(plugsky?.baseUrl).toBe("https://api.plugsky.com/v1");
+    expect(plugsky?.websiteUrl).toBe("https://plugsky.com/");
+    expect(plugsky?.keysUrl).toBe("https://plugsky.com/free-api-key");
+    expect(plugsky?.models).toEqual(["plugsky-micro", "plugsky-lite"]);
+    expect(plugsky?.requiresKey).toBe(true);
+    expect(plugsky?.cardRequired).toBe(false);
+    expect(plugsky?.category).toBe("ongoing");
+    expect(plugsky?.notes).toContain("100 RPD / 50K TPD");
+  });
+
+  test("a cardRequired that is not a true/false value leaves the question open", () => {
+    const { providers } = loadExtraProviders(
+      fileURLToPath(new URL("./fixtures/extra-card-sample.json", import.meta.url)),
+    );
+    expect(providers.map((provider) => [provider.id, provider.cardRequired, provider.phoneRequired])).toEqual([
+      ["needs-card", true, null],
+      ["free-plan", false, true],
+      ["says-nothing", null, null],
+      ["garbage", null, null],
+    ]);
   });
 
   test("a missing file yields no providers and no error", () => {

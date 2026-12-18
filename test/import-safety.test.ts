@@ -72,6 +72,7 @@ function provider(overrides: Partial<Provider> = {}): Provider {
     cardRequired: false,
     phoneRequired: null,
     category: "ongoing",
+    endsOn: "",
     ...overrides,
   };
 }

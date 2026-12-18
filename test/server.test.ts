@@ -11,6 +11,7 @@ const STATUS = fixture("openfreellm-status-sample.json");
 const README = fixture("openfreellm-readme-sample.md");
 const MNFST_README = fixture("mnfst-readme-sample.md");
 const HUB = fixture("hub-sample.json");
+const FREELLM = fixture("freellm-sample.json");
 const EXTRA = fileURLToPath(new URL("./fixtures/extra-sample.json", import.meta.url));
 
 const URLS = {
@@ -20,6 +21,8 @@ const URLS = {
   openReadme: "https://fixture.test/README.md",
   hub: "https://fixture.test/hub.json",
   hubFallback: "https://fixture.test/hub-fallback.json",
+  freellm: "https://fixture.test/freellm.json",
+  freellmFallback: "https://fixture.test/freellm-fallback.json",
 };
 
 let fetchCalls = 0;
@@ -32,6 +35,7 @@ const fetchImpl = (async (input: string | URL | Request) => {
     : url === URLS.openStatus ? STATUS
     : url === URLS.openReadme ? README
     : url === URLS.hub || url === URLS.hubFallback ? HUB
+    : url === URLS.freellm || url === URLS.freellmFallback ? FREELLM
     : "";
   if (!body) throw new Error(`unexpected URL ${url}`);
   return { ok: true, status: 200, statusText: "OK", body: null, text: async () => body } as unknown as Response;
@@ -170,6 +174,7 @@ describe("providers API", () => {
         mnfst: { ok: boolean; count: number };
         openfreellm: { ok: boolean; count: number };
         hub: { ok: boolean; count: number };
+        freellm: { ok: boolean; count: number };
       };
     };
     expect(body.providers.length).toBe(23);
@@ -183,15 +188,22 @@ describe("providers API", () => {
     expect(body.sources.openfreellm.count).toBe(23);
     expect(body.sources.hub.ok).toBe(true);
     expect(body.sources.hub.count).toBe(8);
+    expect(body.sources.freellm.ok).toBe(true);
+    // 21 rows in the sample: five the catalog has not verified, the Local
+    // one and the one with no chat model are not loaded.
+    expect(body.sources.freellm.count).toBe(14);
     expect(body.providers.find((provider) => provider.id === "groq")?.sources).toEqual([
       "mnfst",
       "open-free-llm-api",
       "free-llm-api-hub",
+      "free-llm",
     ]);
     // The curated local provider is merged in beside the live sources.
     const xkiro = body.providers.find((provider) => provider.id === "xkiro");
     expect(xkiro?.sources).toEqual(["custom"]);
     expect(xkiro?.baseUrl).toBe("https://api.xkiro.com/v1");
+    // A provider only Free-LLM lists carries that source alone.
+    expect(body.providers.find((provider) => provider.id === "aethercomputee")?.sources).toEqual(["free-llm"]);
   });
 
   test("allows the sandboxed frame's opaque origin with CORS", async () => {
@@ -228,7 +240,9 @@ describe("providers API", () => {
     const refreshedBody = (await refreshed.json()) as { fromCache: boolean; providers: unknown[] };
     expect(refreshedBody.fromCache).toBe(false);
     expect(refreshedBody.providers.length).toBe(23);
-    expect(fetchCalls).toBe(before + 6);
+    // Two files each for mnfst and open-free-llm-api, and a primary plus a
+    // fallback URL for each of the hub and Free-LLM.
+    expect(fetchCalls).toBe(before + 8);
   });
 
   test("rejects a foreign Host header", async () => {

@@ -229,6 +229,7 @@
     mnfst: "mnfst",
     "open-free-llm-api": "freellm",
     "free-llm-api-hub": "api hub",
+    "free-llm": "free-llm",
     custom: "curated",
   };
 
@@ -236,14 +237,71 @@
     mnfst: "awesome-free-llm-apis (mnfst)",
     "open-free-llm-api": "awesome-freellm-apis",
     "free-llm-api-hub": "free-llm-api-hub",
+    "free-llm": "nejib1/Free-LLM (free-llm.com catalog)",
     custom: "Curated locally (data/extra-providers.json)",
   };
+
+  /** Shared by the provider cards and the models view rows. */
+  function renderSourceTags(provider) {
+    const sources = el("div", "source-tags");
+    for (const source of Array.isArray(provider.sources) ? provider.sources : []) {
+      const tag = el("span", "source-tag", SOURCE_LABELS[source] || source);
+      tag.title = SOURCE_TITLES[source] || source;
+      sources.appendChild(tag);
+    }
+    return sources;
+  }
+
+  /** Whole days until a YYYY-MM-DD date; negative once it has passed. */
+  function daysUntil(date) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ""));
+    if (!match) return 0;
+    const start = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const today = new Date();
+    const now = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+    return Math.round((start - now) / 86400000);
+  }
+
+  function longDate(date) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ""));
+    if (!match) return String(date);
+    return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+  }
+
+  /**
+   * The warning for a free tier with an announced end date. It stands on
+   * its own line above the notes, which are folded to two lines, so the
+   * one thing a reader must know is never the part that gets cut off.
+   */
+  function renderEndingNotice(provider) {
+    if (!provider.endsOn) return null;
+    const days = daysUntil(provider.endsOn);
+    let when;
+    if (days > 1) when = "This free tier ends " + longDate(provider.endsOn) + " — " + days + " days left.";
+    else if (days === 1) when = "This free tier ends tomorrow, " + longDate(provider.endsOn) + ".";
+    else if (days === 0) when = "Today is the last day of this free tier (" + longDate(provider.endsOn) + ").";
+    else when = "This free tier ended on " + longDate(provider.endsOn) + ".";
+
+    const box = el("div", "ending-note");
+    box.setAttribute("role", "status");
+    const mark = el("span", "ending-mark");
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = "!";
+    box.appendChild(mark);
+    box.appendChild(el("span", "ending-text", when + " Plan a move to another provider before then."));
+    box.title = box.textContent;
+    return box;
+  }
 
   /**
    * The small notes that keep an entry honest without hiding it: an
    * unconfirmed card requirement (only matters when a signup exists), a
-   * phone-verification step, and trial/one-time credit offers that are not
-   * ongoing free tiers.
+   * phone-verification step, trial/one-time credit offers that are not
+   * ongoing free tiers, and a free tier with an announced end date.
    */
   function renderCaveats(provider) {
     const frag = document.createDocumentFragment();
@@ -260,6 +318,12 @@
     if (provider.category === "trial") {
       const badge = el("span", "badge badge-trial", "Trial");
       badge.title = "One-time free credit, not an ongoing free tier";
+      frag.appendChild(badge);
+    }
+    if (provider.endsOn) {
+      const parts = String(provider.endsOn).split("-");
+      const badge = el("span", "badge badge-expiring", "Ends " + (parts.length === 3 ? parts[1] + "/" + parts[2] : provider.endsOn));
+      badge.title = "This free tier has an announced end date: " + longDate(provider.endsOn);
       frag.appendChild(badge);
     }
     return frag;
@@ -635,7 +699,7 @@
       el(
         "p",
         "state-text",
-        "Both provider lists could not be reached. Check your internet connection and try again.",
+        "The provider lists could not be reached. Check your internet connection and try again.",
       ),
     );
     if (state.error && state.error !== "no-sources") {
@@ -838,15 +902,12 @@
     }
     titleRow.appendChild(renderCaveats(provider));
     head.appendChild(titleRow);
-
-    const sources = el("div", "source-tags");
-    for (const source of Array.isArray(provider.sources) ? provider.sources : []) {
-      const tag = el("span", "source-tag", SOURCE_LABELS[source] || source);
-      tag.title = SOURCE_TITLES[source] || source;
-      sources.appendChild(tag);
-    }
-    head.appendChild(sources);
+    head.appendChild(renderSourceTags(provider));
     card.appendChild(head);
+
+    // The end-date warning leads: it is the one thing the reader must see.
+    const ending = renderEndingNotice(provider);
+    if (ending) card.appendChild(ending);
 
     if (provider.notes) {
       const notes = el("p", "notes", provider.notes);
@@ -960,6 +1021,12 @@
     }
     titleRow.appendChild(renderCaveats(provider));
     info.appendChild(titleRow);
+    // The same source tags as the provider cards, so a model's rows say
+    // which lists vouch for each provider.
+    info.appendChild(renderSourceTags(provider));
+
+    const ending = renderEndingNotice(provider);
+    if (ending) info.appendChild(ending);
 
     if (provider.rateLimits) {
       const limits = el("p", "limits");

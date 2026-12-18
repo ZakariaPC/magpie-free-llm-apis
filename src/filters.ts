@@ -1,4 +1,5 @@
-import type { Provider } from "./types.ts";
+import type { ExclusionRule, ExcludedProvider, Provider } from "./types.ts";
+import { ruleOf, verifiedExclusion } from "./verified.ts";
 
 /**
  * The rules that decide which providers this page shows.
@@ -221,33 +222,83 @@ export interface FilterOutcome {
   chinaOnly: Provider[];
   cardRequired: Provider[];
   unusable: Provider[];
+  /** Free tiers that no longer exist, and ones whose announced end date has passed. */
+  retired: Provider[];
+  /** Every provider left out, with the exact reason. */
+  excluded: ExcludedProvider[];
+}
+
+function exclusion(
+  provider: Provider,
+  rule: ExclusionRule,
+  reason: string,
+  evidence = "",
+  checked = "",
+): ExcludedProvider {
+  return { id: provider.id, name: provider.name, rule, reason, evidence, checked };
+}
+
+/** Why a provider counts as mainland-China-only, in a sentence. */
+function chinaReason(provider: Provider): string {
+  const urls = [provider.baseUrl, provider.keysUrl, provider.websiteUrl].filter(Boolean);
+  if (urls.length && !urls.some((url) => Boolean(hostOf(url)) && !isChinaDomain(url))) {
+    return "Every listed endpoint is on a mainland-China domain, with no international one.";
+  }
+  return "Its notes say the access needs a Chinese phone number or real-name verification, or is mainland-China-only.";
+}
+
+/** Why a provider counts as needing a payment card, in a sentence. */
+function cardReason(provider: Provider): string {
+  if (provider.cardRequired === true) return "Its source flags the free tier as needing a payment card.";
+  const column = String(provider.creditCard || "").trim();
+  if (column && CARD_REQUIRED_VALUES.test(column)) return `Its "Credit Card?" column says "${column}".`;
+  return "Its notes say a payment card is needed for the free tier.";
 }
 
 /**
  * Applies every rule to the merged provider list and reports what was
  * dropped and why, so the page can say so.
+ *
+ * What a live check found (src/verified.ts) is decided first, so a dead
+ * free tier is reported with its own reason instead of a generic one.
+ * `now` is the time the list is read at: a free tier that announced an end
+ * date stays listed, with a warning, until that date has passed.
  */
-export function applyFilters(providers: Provider[]): FilterOutcome {
+export function applyFilters(providers: Provider[], now: number = Date.now()): FilterOutcome {
   const kept: Provider[] = [];
   const chinaOnly: Provider[] = [];
   const cardRequired: Provider[] = [];
   const unusable: Provider[] = [];
+  const retired: Provider[] = [];
+  const excluded: ExcludedProvider[] = [];
+  const buckets = { chinaOnly, cardRequired, unusable, retired };
 
   for (const provider of providers) {
+    const fact = verifiedExclusion(provider, now);
+    if (fact) {
+      buckets[ruleOf(fact.kind)].push(provider);
+      excluded.push(exclusion(provider, ruleOf(fact.kind), fact.reason, fact.evidence, fact.checked));
+      continue;
+    }
     if (isChinaOnly(provider)) {
       chinaOnly.push(provider);
+      excluded.push(exclusion(provider, "chinaOnly", chinaReason(provider)));
       continue;
     }
     if (requiresCreditCard(provider)) {
       cardRequired.push(provider);
+      excluded.push(exclusion(provider, "cardRequired", cardReason(provider)));
       continue;
     }
     if (isUnusable(provider)) {
       unusable.push(provider);
+      excluded.push(
+        exclusion(provider, "unusable", "Nothing to act on: no public API endpoint to add and no website or key page to open."),
+      );
       continue;
     }
     kept.push(provider);
   }
 
-  return { kept, chinaOnly, cardRequired, unusable };
+  return { kept, chinaOnly, cardRequired, unusable, retired, excluded };
 }

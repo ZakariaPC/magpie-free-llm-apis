@@ -8,8 +8,19 @@ import { cleanText, errorMessage, nameKeys, normalizeBaseUrl, normalizeWebUrl, s
  * no network request — and merged into the dataset beside the live
  * sources. Manual notes and endpoints here win over whatever the live
  * sources say for the same provider.
+ *
+ * Besides the endpoint, pages and models, an entry may state what its
+ * sign-up needs: `cardRequired` (true or false) and `phoneRequired` say
+ * whether a payment card or a phone number is needed, and settle the
+ * "Card?" / "Phone" badges for the provider where the live sources are
+ * silent; `category` is "ongoing" or "trial".
  */
 export const EXTRA_PROVIDERS_PATH = fileURLToPath(new URL("../data/extra-providers.json", import.meta.url));
+
+/** Reads a true/false field of a curated entry; anything else leaves the question open. */
+function flagValue(raw: unknown): boolean | null {
+  return raw === true ? true : raw === false ? false : null;
+}
 
 export function loadExtraProviders(path = EXTRA_PROVIDERS_PATH): { providers: Provider[]; error: string } {
   if (!existsSync(path)) return { providers: [], error: "" };
@@ -30,6 +41,7 @@ export function loadExtraProviders(path = EXTRA_PROVIDERS_PATH): { providers: Pr
     const baseUrl = normalizeBaseUrl(raw.baseUrl);
     if (!name || !baseUrl) continue;
     const models = uniqueStrings((Array.isArray(raw.models) ? raw.models : []).map((model) => cleanText(model)));
+    const cardRequired = flagValue(raw.cardRequired);
     providers.push({
       id: slugify(cleanText(raw.id) || name),
       name,
@@ -48,15 +60,16 @@ export function loadExtraProviders(path = EXTRA_PROVIDERS_PATH): { providers: Pr
       freeModelsCount: null,
       maxContext: null,
       protocols: [],
-      creditCard: "",
+      creditCard: cardRequired === true ? "Yes" : cardRequired === false ? "No" : "",
       importable: false,
       importBlockedReason: "",
       country: "",
       openAiBaseUrl: "",
       iconUrl: "",
-      cardRequired: null,
-      phoneRequired: null,
+      cardRequired,
+      phoneRequired: flagValue(raw.phoneRequired),
       category: cleanText(raw.category),
+      endsOn: "",
     });
   }
   return { providers, error: "" };

@@ -1,4 +1,7 @@
 import type {
+  FreeLlmData,
+  FreeLlmModelRaw,
+  FreeLlmProviderRaw,
   HubData,
   HubProviderRaw,
   MnfstData,
@@ -34,6 +37,8 @@ export const SOURCE_URLS = {
   openReadme: "https://raw.githubusercontent.com/open-free-llm-api/awesome-freellm-apis/main/README.md",
   hub: "https://freellmapihub.com/api/v1/providers.json",
   hubFallback: "https://raw.githubusercontent.com/pacocartones/free-llm-api-hub/main/data/providers.json",
+  freellm: "https://free-llm.com/catalog.json",
+  freellmFallback: "https://cdn.jsdelivr.net/gh/nejib1/Free-LLM@main/data/providers.json",
 } as const;
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -539,5 +544,102 @@ function makeProvider(input: {
     cardRequired: input.cardRequired ?? null,
     phoneRequired: input.phoneRequired ?? null,
     category: input.category || "",
+    endsOn: "",
   };
+}
+
+export function parseFreeLlmData(raw: string | unknown): FreeLlmData {
+  let data: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`Free-LLM catalog.json is not valid JSON: ${errorMessage(error)}`);
+    }
+  }
+  if (!data || typeof data !== "object" || !Array.isArray((data as { providers?: unknown }).providers)) {
+    throw new Error("Free-LLM catalog.json has no providers array");
+  }
+  const obj = data as { generated_at?: unknown; updated_at?: unknown; schema_version?: unknown; providers: unknown[] };
+  return {
+    generated: cleanText(obj.generated_at),
+    updatedAt: cleanText(obj.updated_at),
+    schemaVersion: Number(obj.schema_version) || 0,
+    providers: obj.providers.filter((item): item is FreeLlmProviderRaw => Boolean(item) && typeof item === "object"),
+  };
+}
+
+function cleanFreeLlmLimit(value: unknown): string {
+  const text = cleanRateLimit(value);
+  // The catalog writes "See provider" where it has no figure.
+  return /^see provider$/i.test(text) ? "" : text;
+}
+
+/**
+ * Normalizes the nejib1/Free-LLM catalog (schema_version 2).
+ *
+ * A row is taken only when it is something this page can honestly offer:
+ *
+ * - `verified` is true — the catalog's own flag that the row was checked
+ *   against the provider's official page. An unverified row is a claim,
+ *   not a confirmed free tier, so it is not loaded at all.
+ * - it is not `Local`: those are apps the reader hosts themselves.
+ * - it is OpenAI-compatible with a usable https endpoint.
+ * - it lists at least one chat model. The catalog also carries embedding,
+ *   rerank and image models, which Magpie cannot chat with.
+ *
+ * The catalog's key page is its own provider page (free-llm.com/provider/…)
+ * rather than the provider's, so it is not used: the key link falls back to
+ * the provider's own website, which is where a key is actually issued.
+ */
+export function normalizeFreeLlm(data: FreeLlmData): Provider[] {
+  const out: Provider[] = [];
+  for (const raw of data.providers) {
+    const name = cleanText(raw.name);
+    if (!name) continue;
+    if (raw.type === "Local") continue;
+    if (raw.verified !== true) continue;
+    if (raw.openai_compatible !== true) continue;
+    const baseUrl = normalizeBaseUrl(raw.openai_base_url || raw.base_url);
+    if (!baseUrl || !isUsableBaseUrl(baseUrl)) continue;
+
+    const modelsRaw = Array.isArray(raw.models) ? (raw.models as FreeLlmModelRaw[]) : [];
+    const models = uniqueStrings(
+      modelsRaw
+        // A model's id is what the API is asked for; where the catalog left it
+        // empty, its key carries the id instead.
+        .filter((model) => model && typeof model === "object" && /\bchat\b/i.test(cleanText(model.kind)))
+        .map((model) => cleanText(model.id) || cleanText(model.key)),
+    );
+    if (!models.length) continue;
+
+    const trial = raw.free_tier === "trial_credits" || raw.category === "trial_credit";
+    const credits = cleanText(raw.credits);
+    const signup = cleanText(raw.signup_requirement);
+    // The sign-up requirement is one of four values. A card is a card; a
+    // plain registration, or no sign-up at all, says no card is wanted;
+    // phone verification alone leaves the card question open.
+    const cardRequired =
+      signup === "credit_card" ? true : signup === "registration" || signup === "no" ? false : null;
+
+    out.push(
+      makeProvider({
+        name,
+        baseUrl,
+        keysUrl: "",
+        websiteUrl: normalizeWebUrl(raw.website),
+        models,
+        rateLimits: uniqueStrings([cleanFreeLlmLimit(raw.rate_limit), cleanFreeLlmLimit(raw.daily_limit)]).join("; "),
+        notes: credits ? `Trial credit: ${credits}.` : "",
+        sources: ["free-llm"],
+        aliases: [...nameKeys(name), normalizeName(cleanText(raw.slug))],
+        freeModelsCount: models.length,
+        creditCard: cardRequired === true ? "Yes" : cardRequired === false ? "No" : "",
+        cardRequired,
+        phoneRequired: signup === "phone_verification" ? true : null,
+        category: trial ? "trial" : "ongoing",
+      }),
+    );
+  }
+  return out;
 }

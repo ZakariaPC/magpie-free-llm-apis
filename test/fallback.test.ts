@@ -9,6 +9,7 @@ const STATUS = fixture("openfreellm-status-sample.json");
 const README = fixture("openfreellm-readme-sample.md");
 const MNFST_README = fixture("mnfst-readme-sample.md");
 const HUB = fixture("hub-sample.json");
+const FREELLM = fixture("freellm-sample.json");
 const EXTRA = fileURLToPath(new URL("./fixtures/extra-sample.json", import.meta.url));
 
 const URLS = {
@@ -18,6 +19,8 @@ const URLS = {
   openReadme: "https://fixture.test/README.md",
   hub: "https://fixture.test/hub.json",
   hubFallback: "https://fixture.test/hub-fallback.json",
+  freellm: "https://fixture.test/freellm.json",
+  freellmFallback: "https://fixture.test/freellm-fallback.json",
 };
 
 type Route = string | Error | { status: number };
@@ -60,18 +63,25 @@ describe("graceful degradation", () => {
       [URLS.openReadme]: README,
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA });
     const snapshot = await store.get();
 
     expect(snapshot.providers.length).toBe(21);
-    expect(snapshot.providers.some((provider) => provider.name === "Mistral AI")).toBe(true);
     expect(snapshot.providers.some((provider) => provider.name === "AxForge")).toBe(false);
+    // The list still describes Mistral's free mode as free; the live check
+    // in src/verified.ts retired it, with its reason kept.
+    expect(snapshot.providers.some((provider) => provider.name === "Mistral AI")).toBe(false);
+    expect(snapshot.filtered.retired).toContain("Mistral AI");
+    expect(snapshot.excluded.find((item) => item.name === "Mistral AI")?.reason).toContain("2314");
     expect(snapshot.sources.mnfst.ok).toBe(false);
     expect(snapshot.sources.mnfst.error).toContain("network down");
     expect(snapshot.sources.openfreellm.ok).toBe(true);
     expect(snapshot.sources.hub.ok).toBe(true);
+    expect(snapshot.sources.freellm.ok).toBe(true);
     expect(snapshot.providers.some((provider) => provider.id === "z-ai-zhipu-ai")).toBe(true);
     expect(snapshot.warnings.some((warning) => warning.includes("awesome-free-llm-apis"))).toBe(true);
   });
@@ -84,15 +94,20 @@ describe("graceful degradation", () => {
       [URLS.openReadme]: { status: 429 },
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA });
     const snapshot = await store.get();
 
-    expect(snapshot.providers.length).toBe(16);
+    // The six free tiers mnfst alone still lists for LLM7.io are retired;
+    // the six providers Free-LLM adds take their place in the count.
+    expect(snapshot.providers.length).toBe(21);
     expect(snapshot.providers.some((provider) => provider.name === "AxForge")).toBe(false);
     expect(snapshot.providers.some((provider) => provider.name === "Mistral AI")).toBe(false);
     expect(snapshot.providers.some((provider) => provider.name === "Groq")).toBe(true);
+    expect(snapshot.filtered.retired).toEqual(["LLM7.io"]);
     expect(snapshot.sources.mnfst.ok).toBe(true);
     expect(snapshot.sources.openfreellm.ok).toBe(false);
     expect(snapshot.sources.openfreellm.error).toContain("429");
@@ -107,6 +122,8 @@ describe("graceful degradation", () => {
       [URLS.openReadme]: README,
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA });
@@ -115,12 +132,21 @@ describe("graceful degradation", () => {
     expect(snapshot.providers.length).toBe(21);
     expect(snapshot.sources.openfreellm.ok).toBe(true);
     expect(snapshot.warnings.some((warning) => warning.includes("status.json"))).toBe(true);
-    const mistral = snapshot.providers.find((provider) => provider.name === "Mistral AI");
-    expect(mistral?.baseUrl).toBe("https://api.mistral.ai/v1");
-    expect(mistral?.models).toContain("codestral");
+    const nvidia = snapshot.providers.find((provider) => provider.name === "NVIDIA NIM");
+    expect(nvidia?.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
+    expect(nvidia?.models).toContain("moonshotai/kimi-k3.1-pro");
+    // The README alone still lists the retired free tiers; they stay out.
+    expect(snapshot.filtered.retired).toEqual([
+      "Chutes.ai",
+      "Glhf.chat",
+      "Grok (xAI)",
+      "LLM7.io",
+      "Mistral AI",
+      "Ollama Cloud",
+    ]);
   });
 
-  test("returns an empty, uncached result when both sources fail", async () => {
+  test("returns an empty, uncached result when every source fails", async () => {
     const routes: Record<string, Route> = {
       [URLS.mnfst]: new Error("offline"),
       [URLS.mnfstReadme]: new Error("offline"),
@@ -128,6 +154,8 @@ describe("graceful degradation", () => {
       [URLS.openReadme]: new Error("offline"),
       [URLS.hub]: new Error("offline"),
       [URLS.hubFallback]: new Error("offline"),
+      [URLS.freellm]: new Error("offline"),
+      [URLS.freellmFallback]: new Error("offline"),
     };
     const { fetchImpl, counter } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA });
@@ -137,7 +165,8 @@ describe("graceful degradation", () => {
     expect(first.providers.map((provider) => provider.id)).toEqual(["xkiro"]);
     expect(first.warnings.length).toBeGreaterThanOrEqual(3);
     expect(first.stale).toBe(false);
-    expect(counter.calls).toBe(6);
+    // Four repositories, each read through its primary URL: eight requests.
+    expect(counter.calls).toBe(8);
 
     routes[URLS.mnfst] = MNFST;
     routes[URLS.mnfstReadme] = MNFST_README;
@@ -145,9 +174,11 @@ describe("graceful degradation", () => {
     routes[URLS.openReadme] = README;
     routes[URLS.hub] = HUB;
     routes[URLS.hubFallback] = HUB;
+    routes[URLS.freellm] = FREELLM;
+    routes[URLS.freellmFallback] = FREELLM;
     const second = await store.get();
     expect(second.providers.length).toBe(23);
-    expect(counter.calls).toBe(12);
+    expect(counter.calls).toBe(16);
   });
 });
 
@@ -161,6 +192,8 @@ describe("cache and refresh", () => {
       [URLS.openReadme]: README,
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl, counter } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA, now: () => now, ttlMs: DEFAULT_TTL_MS });
@@ -168,26 +201,26 @@ describe("cache and refresh", () => {
     const first = await store.get();
     expect(first.providers.length).toBe(23);
     expect(first.fromCache).toBe(false);
-    expect(counter.calls).toBe(6);
+    expect(counter.calls).toBe(8);
 
     const second = await store.get();
     expect(second.providers.length).toBe(23);
     expect(second.fromCache).toBe(true);
     expect(second.updatedAt).toBe(first.updatedAt);
-    expect(counter.calls).toBe(6);
+    expect(counter.calls).toBe(8);
 
     now += DEFAULT_TTL_MS - 1;
     await store.get();
-    expect(counter.calls).toBe(6);
+    expect(counter.calls).toBe(8);
 
     now += 2;
     const afterTtl = await store.get();
     expect(afterTtl.fromCache).toBe(false);
-    expect(counter.calls).toBe(12);
+    expect(counter.calls).toBe(16);
 
     const forced = await store.get({ refresh: true });
     expect(forced.fromCache).toBe(false);
-    expect(counter.calls).toBe(18);
+    expect(counter.calls).toBe(24);
   });
 
   test("returns stale cached data when a refresh fails and recovers later", async () => {
@@ -199,6 +232,8 @@ describe("cache and refresh", () => {
       [URLS.openReadme]: README,
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl, counter } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA, now: () => now });
@@ -212,6 +247,8 @@ describe("cache and refresh", () => {
     routes[URLS.openReadme] = new Error("offline");
     routes[URLS.hub] = new Error("offline");
     routes[URLS.hubFallback] = new Error("offline");
+    routes[URLS.freellm] = new Error("offline");
+    routes[URLS.freellmFallback] = new Error("offline");
     now += DEFAULT_TTL_MS + 1;
 
     const stale = await store.get();
@@ -220,7 +257,7 @@ describe("cache and refresh", () => {
     expect(stale.providers.length).toBe(23);
     expect(stale.fetchedAt).toBe(first.fetchedAt);
     expect(stale.warnings.some((warning) => warning.includes("Showing cached data"))).toBe(true);
-    expect(counter.calls).toBe(12);
+    expect(counter.calls).toBe(16);
 
     routes[URLS.mnfst] = MNFST;
     routes[URLS.mnfstReadme] = MNFST_README;
@@ -228,12 +265,14 @@ describe("cache and refresh", () => {
     routes[URLS.openReadme] = README;
     routes[URLS.hub] = HUB;
     routes[URLS.hubFallback] = HUB;
+    routes[URLS.freellm] = FREELLM;
+    routes[URLS.freellmFallback] = FREELLM;
     const recovered = await store.get({ refresh: true });
     expect(recovered.stale).toBe(false);
     expect(recovered.fromCache).toBe(false);
     expect(recovered.providers.length).toBe(23);
     expect(recovered.warnings).toEqual([]);
-    expect(counter.calls).toBe(18);
+    expect(counter.calls).toBe(24);
   });
 
   test("coalesces concurrent reads into one fetch batch", async () => {
@@ -244,6 +283,8 @@ describe("cache and refresh", () => {
       [URLS.openReadme]: README,
       [URLS.hub]: HUB,
       [URLS.hubFallback]: HUB,
+      [URLS.freellm]: FREELLM,
+      [URLS.freellmFallback]: FREELLM,
     };
     const { fetchImpl, counter } = makeFetch(routes);
     const store = new DatasetStore({ fetchImpl, urls: URLS, extraPath: EXTRA });
@@ -251,6 +292,6 @@ describe("cache and refresh", () => {
     expect(a.providers.length).toBe(23);
     expect(b.providers.length).toBe(23);
     expect(c.providers.length).toBe(23);
-    expect(counter.calls).toBe(6);
+    expect(counter.calls).toBe(8);
   });
 });
