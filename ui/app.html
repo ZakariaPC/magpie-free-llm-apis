@@ -34,17 +34,22 @@
     <div class="warning" id="warning" role="status" hidden></div>
 
     <div class="toolbar">
-      <label class="search">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7"></circle>
-          <path d="M20 20l-3.5-3.5"></path>
-        </svg>
-        <input id="search" type="search" placeholder="Search providers or models…" autocomplete="off" spellcheck="false" aria-label="Search providers or models">
-      </label>
+      <div class="toolbar-row">
+        <label class="search">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5"></path>
+          </svg>
+          <input id="search" type="search" placeholder="Search providers or models…" autocomplete="off" spellcheck="false" aria-label="Search providers or models">
+        </label>
+        <div class="view-toggle" id="views" role="group" aria-label="View">
+          <button class="pill" type="button" data-view="providers" aria-pressed="true">Providers</button>
+          <button class="pill" type="button" data-view="models" aria-pressed="false">Models</button>
+        </div>
+      </div>
       <div class="pills" id="filters" role="group" aria-label="Filter providers">
         <button class="pill" type="button" data-filter="all" aria-pressed="true">All <span class="pill-count" data-count="all"></span></button>
         <button class="pill" type="button" data-filter="nokey" aria-pressed="false">No Key Needed <span class="pill-count" data-count="nokey"></span></button>
-        <button class="pill" type="button" data-filter="available" aria-pressed="false">Available <span class="pill-count" data-count="available"></span></button>
         <button class="pill" type="button" data-filter="added" aria-pressed="false">Added <span class="pill-count" data-count="added"></span></button>
       </div>
     </div>

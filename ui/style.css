@@ -227,6 +227,40 @@ h1 {
   color: var(--fa-faint);
 }
 
+.toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.toolbar-row .search {
+  flex: 1;
+  min-width: 0;
+}
+
+.view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--fa-line);
+  border-radius: 9px;
+  background: var(--fa-card);
+  box-shadow: var(--fa-shadow);
+}
+
+.view-toggle .pill {
+  border: 0;
+  border-radius: 7px;
+  padding: 3px 10px;
+}
+
+.view-toggle .pill[aria-pressed="true"] {
+  background: var(--fa-accent-soft);
+}
+
 .pills {
   display: flex;
   flex-wrap: wrap;
@@ -522,6 +556,53 @@ h1 {
   border-color: var(--fa-line-strong);
 }
 
+.model-title {
+  font-family: var(--fa-mono);
+  font-size: 13.5px;
+}
+
+.model-provider-count {
+  color: var(--fa-faint);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-providers {
+  display: flex;
+  flex-direction: column;
+}
+
+.model-provider-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--fa-line);
+}
+
+.model-provider-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.model-provider-name {
+  color: var(--fa-fg);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+/* Inside a model row the border already comes from the row itself. */
+.model-provider-row .card-actions {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  flex: none;
+}
+
 .models-toggle {
   margin-top: 6px;
   padding-left: 0;
@@ -686,6 +767,11 @@ h1 {
 
   .card-actions .btn {
     flex: 1 1 auto;
+  }
+
+  .model-provider-row {
+    flex-direction: column;
+    gap: 8px;
   }
 }
 

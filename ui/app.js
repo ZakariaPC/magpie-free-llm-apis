@@ -12,6 +12,7 @@
     installedNames: new Set(),
     query: "",
     filter: "all",
+    view: "providers",
     expanded: new Set(),
     loading: true,
     refreshing: false,
@@ -70,11 +71,6 @@
     return false;
   }
 
-  function isAvailable(provider) {
-    const status = String(provider.status || "").toLowerCase();
-    return !status || status === "operational" || status === "available" || status === "online" || status === "ok";
-  }
-
   function matchesQuery(provider, query) {
     if (!query) return true;
     const parts = [
@@ -96,7 +92,6 @@
     const query = state.query.trim().toLowerCase();
     return state.providers.filter((provider) => {
       if (state.filter === "nokey" && provider.requiresKey) return false;
-      if (state.filter === "available" && !isAvailable(provider)) return false;
       if (state.filter === "added" && !isAdded(provider)) return false;
       return matchesQuery(provider, query);
     });
@@ -106,7 +101,6 @@
     return {
       all: state.providers.length,
       nokey: state.providers.filter((provider) => !provider.requiresKey).length,
-      available: state.providers.filter(isAvailable).length,
       added: state.providers.filter(isAdded).length,
     };
   }
@@ -157,6 +151,44 @@
     img.src = src;
     box.appendChild(img);
     return box;
+  }
+
+  /**
+   * Models view: the same filtered providers, regrouped by model id so the
+   * user can see which free providers serve each model. No extra requests —
+   * everything comes from the provider dataset already in memory. A query
+   * that names models keeps only those groups; otherwise every model of the
+   * providers the search selected is shown.
+   */
+  function modelGroups() {
+    const query = state.query.trim().toLowerCase();
+    const tokens = query.split(/\s+/).filter(Boolean);
+    const matchesModel = (modelId) => tokens.every((token) => modelId.toLowerCase().includes(token));
+    const filtered = filteredProviders();
+    const hasModelMatch = tokens.length
+      ? filtered.some((provider) =>
+          (Array.isArray(provider.models) ? provider.models : []).some((modelId) => matchesModel(String(modelId))))
+      : false;
+
+    const groups = new Map();
+    for (const provider of filtered) {
+      for (const modelId of Array.isArray(provider.models) ? provider.models : []) {
+        const id = String(modelId).trim();
+        if (!id) continue;
+        if (hasModelMatch && !matchesModel(id)) continue;
+        const key = id.toLowerCase();
+        let group = groups.get(key);
+        if (!group) {
+          group = { name: id, providers: [] };
+          groups.set(key, group);
+        }
+        if (!group.providers.some((entry) => entry.id === provider.id)) group.providers.push(provider);
+      }
+    }
+    for (const group of groups.values()) {
+      group.providers.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   function showToast(message) {
@@ -361,6 +393,13 @@
     );
   }
 
+  function renderViews() {
+    for (const button of document.querySelectorAll("#views .pill")) {
+      const view = button.dataset.view || "providers";
+      button.setAttribute("aria-pressed", String(state.view === view));
+    }
+  }
+
   function renderFilters() {
     const c = counts();
     for (const button of document.querySelectorAll("#filters .pill")) {
@@ -409,16 +448,16 @@
 
   function renderEmptyState() {
     const box = el("div", "state-card");
-    box.appendChild(el("h2", "state-title", "No providers match"));
+    const subject = state.view === "models" ? "models" : "providers";
+    box.appendChild(el("h2", "state-title", state.view === "models" ? "No models match" : "No providers match"));
     const query = state.query.trim();
     const suffix = {
       all: "",
       nokey: " with no key required",
-      available: " that are available",
       added: " already added to Magpie",
     }[state.filter] || "";
     box.appendChild(
-      el("p", "state-text", query ? "Nothing matches “" + query + "”" + suffix + "." : "No providers" + suffix + "."),
+      el("p", "state-text", query ? "Nothing matches “" + query + "”" + suffix + "." : "No " + subject + suffix + "."),
     );
     const clear = el("button", "btn btn-secondary", "Clear search and filters");
     clear.type = "button";
@@ -476,6 +515,37 @@
       button.disabled = false;
       button.textContent = original;
     }
+  }
+
+  /** Shared by the provider cards and the models view rows. */
+  function renderProviderActions(provider) {
+    const actions = el("div", "card-actions");
+    const getKey = el("button", "btn btn-secondary", "Get Key");
+    getKey.type = "button";
+    if (!provider.keysUrl) {
+      getKey.disabled = true;
+      getKey.title = "No API key page listed";
+    } else {
+      getKey.title = "Open " + provider.keysUrl + " in your browser";
+      getKey.addEventListener("click", () => openKeyPage(provider, getKey));
+    }
+    actions.appendChild(getKey);
+
+    const add = el("button", "btn btn-primary", "Add to Magpie");
+    add.type = "button";
+    if (!provider.importable) {
+      add.disabled = true;
+      add.title = provider.importBlockedReason || "This provider cannot be imported";
+    } else {
+      add.title = "Open Magpie's import dialog with this provider prefilled";
+      add.addEventListener("click", () => addToMagpie(provider, add));
+    }
+    actions.appendChild(add);
+
+    if (!provider.importable && provider.importBlockedReason) {
+      actions.appendChild(el("span", "blocked-hint", provider.importBlockedReason));
+    }
+    return actions;
   }
 
   function renderCard(provider) {
@@ -608,33 +678,67 @@
     }
     card.appendChild(modelsWrap);
 
-    const actions = el("div", "card-actions");
-    const getKey = el("button", "btn btn-secondary", "Get Key");
-    getKey.type = "button";
-    if (!provider.keysUrl) {
-      getKey.disabled = true;
-      getKey.title = "No API key page listed";
-    } else {
-      getKey.title = "Open " + provider.keysUrl + " in your browser";
-      getKey.addEventListener("click", () => openKeyPage(provider, getKey));
-    }
-    actions.appendChild(getKey);
+    card.appendChild(renderProviderActions(provider));
+    return card;
+  }
 
-    const add = el("button", "btn btn-primary", "Add to Magpie");
-    add.type = "button";
-    if (!provider.importable) {
-      add.disabled = true;
-      add.title = provider.importBlockedReason || "This provider cannot be imported";
-    } else {
-      add.title = "Open Magpie's import dialog with this provider prefilled";
-      add.addEventListener("click", () => addToMagpie(provider, add));
-    }
-    actions.appendChild(add);
+  function renderModelProviderRow(provider) {
+    const row = el("div", "model-provider-row");
+    const info = el("div", "model-provider-info");
 
-    if (!provider.importable && provider.importBlockedReason) {
-      actions.appendChild(el("span", "blocked-hint", provider.importBlockedReason));
+    const titleRow = el("div", "card-title-row");
+    titleRow.appendChild(renderIcon(provider));
+    titleRow.appendChild(el("span", "model-provider-name", provider.name));
+    if (!provider.requiresKey) {
+      const badge = el("span", "badge badge-nokey", "No Key");
+      badge.title = "No API key needed";
+      titleRow.appendChild(badge);
     }
-    card.appendChild(actions);
+    if (isAdded(provider)) {
+      const badge = el("span", "badge badge-added", "Added");
+      badge.title = "Already in Magpie";
+      titleRow.appendChild(badge);
+    }
+    info.appendChild(titleRow);
+
+    if (provider.rateLimits) {
+      const limits = el("p", "limits");
+      limits.appendChild(el("span", "limits-label", "Limits: "));
+      limits.appendChild(document.createTextNode(provider.rateLimits));
+      limits.title = provider.rateLimits;
+      info.appendChild(limits);
+    }
+    row.appendChild(info);
+
+    row.appendChild(renderProviderActions(provider));
+    return row;
+  }
+
+  function renderModelCard(group) {
+    const card = el("article", "card model-card");
+    card.dataset.model = group.name;
+
+    const head = el("div", "card-head");
+    const titleRow = el("div", "card-title-row");
+    titleRow.appendChild(el("h2", "card-title model-title", group.name));
+    titleRow.appendChild(
+      el(
+        "span",
+        "model-provider-count",
+        group.providers.length + (group.providers.length === 1 ? " provider" : " providers"),
+      ),
+    );
+    head.appendChild(titleRow);
+    const copy = el("button", "btn btn-ghost btn-small", "Copy id");
+    copy.type = "button";
+    copy.title = "Copy model id";
+    copy.addEventListener("click", () => copyText(group.name, "Model id copied"));
+    head.appendChild(copy);
+    card.appendChild(head);
+
+    const listEl = el("div", "model-providers");
+    for (const provider of group.providers) listEl.appendChild(renderModelProviderRow(provider));
+    card.appendChild(listEl);
     return card;
   }
 
@@ -659,13 +763,18 @@
     }
 
     const listEl = el("div", "list");
-    for (const provider of list) listEl.appendChild(renderCard(provider));
+    if (state.view === "models") {
+      for (const group of modelGroups()) listEl.appendChild(renderModelCard(group));
+    } else {
+      for (const provider of list) listEl.appendChild(renderCard(provider));
+    }
     content.appendChild(listEl);
   }
 
   function render() {
     renderHeader();
     renderWarning();
+    renderViews();
     renderFilters();
     renderContent();
   }
@@ -687,6 +796,12 @@
       search.addEventListener("input", () => {
         state.query = search.value || "";
         renderContent();
+      });
+    }
+    for (const button of document.querySelectorAll("#views .pill")) {
+      button.addEventListener("click", () => {
+        state.view = button.dataset.view || "providers";
+        render();
       });
     }
     for (const button of document.querySelectorAll("#filters .pill")) {
